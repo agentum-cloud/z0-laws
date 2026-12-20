@@ -1,0 +1,868 @@
+import Mathlib.Tactic
+
+/-!
+# MaskWrite: a write tells its caller nothing of a field the caller's mask hides
+
+The defect: a writer whose get mask hides a Strict,
+Immutable or HookSet field learned its value: a guessed value answered 400 or 200, and the PUT of its own GET was
+refused, listing the hidden fields off their start. The rule: a hidden guarded field is outside the caller's
+write: a body that names it answers as an unknown field, with any value, and a PUT keeps its stored value, required or
+not; a hidden field that is not guarded (write-only) keeps today's behaviour; the action's own route, a Hook's, a
+step's and a handler's write are exempt. On a PUT every hidden field that is not outside counts as
+changed, so the update row's field list judges it; a PATCH keeps "changed = named".
+
+**Guarded** (one definition, which the Go derives from what each check declares, never from a list of kinds): a field
+whose stored value some check of a client write reads to decide its answer. In the model it is `hcover`: a field a
+guard can refuse is guarded. Today's instances are:
+* an Enum field with declared moves (the derived move and its From read the stored value);
+* every Strict field;
+* a field that an `Only` action's effect holds Strict or Immutable (`effectFault`);
+* an Immutable, a HookSet and a Generated field.
+
+The Ref scope check (`RefScope`: the token is asked only when the body changes the stored Ref) does not make a Ref
+guarded. For a Ref the caller's mask hides, "changes" is judged by provenance: the body names the field. So the check
+reads no hidden stored value (`changed`, `ref_by_value_breaks`).
+
+Model.
+* A record gives every field a value or null (`Rec`). A body names some fields (`Body`): a PATCH, a PUT, a batch item.
+* The schema gives:
+  - the guarded fields and the guard `step` (old, new) of every field. Every guard accepts keeping a value (`hrefl`),
+    and only a guarded field's guard can refuse (`hcover`);
+  - `dflt`, the PUT's fill of a field the body leaves out;
+  - `valid`, the field rules of Check;
+  - `same`, `model.SameValue`;
+  - `noScope`, the Ref fields whose target's read name the token lacks.
+* The caller's mask `mk o` is the set of fields its get hides on the stored record `o`. It may be any function of the
+  record, as in `Mask`.
+* `rule o n e` is the write's Rule, which reads the old and the new record and the edit set `e` (`edits`, z0's
+  `model.Edits`): a hidden field is an edit by provenance (`named`: the body names it, or a PUT writes it because it is
+  not outside), a shown field by value. An update row that lists fields is `rowRule`: every edit is in its list.
+* The fields are a two-point lattice per record: shown (low) and hidden (high). Two stored records `Twin f` differ at
+  most in `f`.
+* `runC c chk` is the engine under a configuration `c` and a Check predicate `chk`. `run' c` uses z0's Check
+  (`checked`). z0 is `run` (`run' {}`). The engine runs these steps:
+  1. a body that names an outside field (hidden and guarded: `outF`) answers `unknown`, listing every such field;
+  2. it builds the new record: an outside field keeps its stored value; otherwise a PATCH takes the body's value or
+     the stored one, and a PUT takes the body's value or `dflt`;
+  3. Check (`invalid`, listing the fields) runs on every field except one whose new value is, by provenance, the
+     stored value of a hidden field (`fromStore`: an outside field, and a hidden field a PATCH leaves out);
+  4. the scope check (`scope`, listing the fields) refuses a body-named Ref the token may not read and that the write
+     `changed`. For a hidden Ref, "changed" means "named". For a shown Ref it means "its value changes";
+  5. the Rule (`forbidden`, on the edit set) and the guards of every field (`guard`, listing the fields) run, in
+     either order (`guardFirst`).
+
+Laws.
+* `noninterference_any_order`: for a caller whose mask hides `f`, any write (PATCH or PUT, any body) answers the same
+  on two stored records that differ only in `f`: the same code with the same field list, or two commits whose records
+  differ only in `f`. A guarded `f` keeps its stored value.
+  - The law holds with the guards before or after the Rule. Once a hidden guarded field is kept as stored, no guard
+    can fire on it, so the law does not need D235's order. That order stays as defence in depth under
+    `Actions.order_of_checks`.
+  - `write_noninterference` is z0's instance; `guard_first_noninterfering` is the guards-first instance.
+* `declassify_any_order`, `write_declassify`: the same without `hrule`. If the two answers differ, then the Rule's
+  bits differ and one of the answers is `forbidden`. Each answer is `forbidden`, or is the answer under the
+  always-allow Rule on the other twin (up to `f`; `run_allow`), so the guards, Check, the scope check and the field
+  lists never carry `f`, and a Rule that reads a hidden field tells exactly the one bit its condition computes: never
+  a value, never a field list. A field the caller's own write rows read is declassified to that caller by those rows. That is
+  policy, not an engine invariant, and the Rule half of the law keeps it as the hypothesis `hrule`.
+* `batch_noninterference`: the same for any sequence of writes (a /batch, or the caller's writes in a row), when `f` is
+  hidden on every record. A batch that moves the record into a mask that shows `f` is out of scope: from there a get
+  shows `f` anyway.
+* `named_outside_unknown`: a body that names a hidden guarded field answers `unknown` with that field in the list,
+  whatever its value, on both routes.
+* `put_of_get_keeps`: the PUT of the caller's own GET (shown fields with their values, hidden ones left out) never
+  answers `unknown`, `scope` or `guard`, and its `invalid` names no hidden guarded field (required or not). It keeps
+  every shown field and every guarded field. A hidden write-only field takes its Default and is an edit
+  (`put_needs_row`).
+* `write_only_writes`: a field that is not guarded (shown or hidden) and is named in a body is written as the body
+  says, and is never listed as `unknown`.
+* `write_edits_cover`: a write that commits had the Rule allow its edit set, and every field whose value it
+  changes is in that set. A row's field list never misses a change, hidden or shown.
+* `put_needs_row`: a PUT that a row listing `L` lets commit has every hidden write-only field in `L`, whatever
+  the body and the stored values. A PATCH keeps "changed = named".
+
+Non-vacuity: `write_witness`. A record-dependent mask meets every hypothesis, the hidden `vip` and `note` differ
+between the twins, a PATCH commits under a row that lists `name` and `note` (which meets `hrule`: a field list reads
+no value), and the write-only `note` is written.
+
+Controls. Each is one setting of the same engine, with z0's answers beside it:
+* `no_outside_guard_first_breaks`: the earlier engine, with no field outside and the guards first. A caller the
+  Rule refuses gets 400 for one stored value and 403 for the other. z0, with the guards first, answers `unknown` on
+  both.
+* `sent_compare_breaks`: the engine at D235, with no field outside. A hidden guarded field that the body sends
+  answers 400 for one stored value and 200 for the other, and so does the PUT of the own GET.
+* `narrow_guarded_breaks`: a guarded list narrower than what the guards compare (P-1). A PATCH of `vip` answers
+  `guard` where `vip` is 0 and commits where it is 1.
+* `hide_all_breaks`: every hidden field is outside, so a PATCH of the write-only `note` is refused.
+* `put_named_only_breaks`: "changed = named" on a PUT too. Under a row that lists `name`
+  alone, the PUT of the caller's own GET wipes the hidden write-only `note` (1 to null) and commits, a change outside
+  its edit set. z0 refuses it, and a row that lists `note` lets it commit.
+* `check_all_breaks`: Check also runs on a hidden field the PATCH leaves out.
+* `check_outside_breaks`: Check also runs on an outside field.
+* `check_by_equality_breaks`: Check is skipped where the new value equals the stored one. The answer becomes a guess
+  oracle.
+* `ref_by_value_breaks`: "changed" judged by value on a hidden Ref. A guessed value answers 200 or `scope`. Its
+  positive, `shown_ref_resend_asks_nothing`: a shown Ref sent again unchanged asks nothing (RefScope).
+* `rule_reads_hidden_breaks`: `hrule` is needed. A Rule that allows where the hidden `vip` is 0 answers 200 or 403.
+* `mask_reads_hidden_breaks`: `hmk` is needed. A mask that hides `vip` only where it is 1 answers `unknown` or
+  `guard`.
+
+What it does NOT say:
+* which fields a mask hides (`Mask`, the table's `fields`).
+* a mask that reads the field it hides (`hmk`, the table author's choice, as in `Mask`).
+* a Rule that reads the field (`hrule`, bounded by `write_declassify`). A permission-row condition on `$old` or `$new`
+  that reads a field the same caller's mask hides answers by that field. `hrule` also excludes a Rule that reads a
+  sent write-only `f`, which leaks nothing, because a PATCH that leaves `f` out carries its stored value. A row that
+  reads "`f` changed" is safe on an outside `f`, which never changes. The edit set is not under `hrule`: it is the
+  same on the twins (`edits_twin`), so a row's field list may read it freely.
+* the body of a 200, which is the get of the new record (`Mask.mask_noninterference`).
+* constraints that read other records or several fields. A `z0.Unique`, a CHECK, an exclusion constraint or a probe
+  key over a hidden field and a field the caller writes answers 409 by the hidden value, and its detail names the
+  fields.
+* the named action itself. Its From reads the stored value of its field, so a caller whose mask hides that field
+  learns it from `action_refused` against the rows' answer, and from the action's control in `_controls`. The
+  invoker does not see every field. The exemption is a non-claim, like `hrule`.
+* Secret, a third class, and with it every field a PUT keeps that the server sets (a Digest and its hint):
+  - a body that names it writes it;
+  - one that leaves it out keeps it, a PUT too (`keepSecrets`), so it is no edit (Go-must 6);
+  - Check skips an unsent Secret by provenance, as `fromStore` does;
+  - it is neither outside nor write-only here.
+* the Hook. Here it is the identity: a Hook that reads or sets a hidden field is the module's own channel.
+* visibility and If-Match. Both are shown and equal on the twins (`Actions.order_of_checks`). The ETag must be the
+  version, never a hash of the content, or If-Match differs on the twins.
+* the create, which has no stored record.
+* the write-time `Handler.Match`, the outbox row, the audit diff (`hiddenOf`) and timing.
+* a bridge between `changed` here and RefScope's `asksTok`: they agree on a shown field by definition only; if RefScope
+  ever models a mask, prove it.
+
+The world the Go must make true. The conformance tests: `named_outside_unknown` on a PATCH, a PUT and a batch item;
+`put_of_get_keeps` with a hidden Immutable, HookSet and Strict field that is required and off its Default; a
+hidden `status` with a plain PATCH on an action edge, answering `unknown_field` for every stored value; the probe
+(`put_named_only_breaks`: a hidden write-only `memo` with no Default, an update row with `fields ["note"]`; the PUT of
+the caller's GET is 403, and `memo` is unchanged when read through a row that shows it); and each control below on its
+z0 side.
+1. Guarded is derived from what each check declares: the fields whose stored value it reads to decide (`hcover`). It
+   is never a list of kinds (`narrow_guarded_breaks`). `outside` reads that one predicate.
+   - One Go test fails when a check reads a stored value without declaring the field.
+   - Today the set covers an Enum with declared moves (`r.Moves[].Field`), Strict, the fields an `Only` action's
+     effect holds Strict or Immutable, Immutable, HookSet and Generated.
+2. `outside` is the guarded fields that the get mask of the write's caller hides on the stored record. It is never
+   every hidden field (`hide_all_breaks`).
+   - Every hidden Strict or moved Enum field is outside a plain PATCH, PUT or batch item, edges of declared actions
+     included.
+   - Only the action's route (`POST /{id}/{name}`), `Tx.Action` and its `/batch` operation move such a field.
+   - `outside` is empty only for those, and for a Hook's Writer, a cascade, a step and a handler's write.
+3. A PATCH, PUT or batch item whose body names an outside field answers `unknown_field`, listing every such field,
+   with any value.
+   - It reads no stored value of an outside field. The mask reads the record, as `Mask` does.
+   - It comes before Check, the scope check, the Rule and the guards.
+   - A PUT never keeps such a field silently.
+   - The mask (`hiddenOn`) is asked once on every client update and patch of a resource with a Policy, before the
+     merge, as the model computes `mk o` on every write. Whether it is asked never depends on the body or on a stored
+     value, so an error of that ask answers alike on twins.
+4. The new record keeps the stored value of every outside field, on a PUT too. PrepareReplace's Default fill and its
+   `required` refusal skip an outside field (`sent_compare_breaks`).
+5. Check skips exactly the outside fields and the hidden fields a PATCH leaves out, by provenance, never by comparing
+   the new value with the stored one (`check_by_equality_breaks`, `check_all_breaks`, `check_outside_breaks`).
+   - Each rule of Check reads one field.
+   - Docs: a stored value that breaks a rule tightened later survives a write by a caller who cannot see the field,
+     as for a Secret.
+6. For a field the caller's mask hides, "changed" is by provenance (`named`), never a value comparison: on a PATCH,
+   named in the body; on a PUT (a replace), named in the body or not outside, because the PUT writes each such field
+   with the body's value, its Default or null (`rd.named[f]` is "the body has `f`, or the op is a replace and
+   `f` is neither outside nor a kept field the body leaves out", since a kept field is not written; the model has no
+   kept class, see the Secret non-claim). The kept fields are a Secret and a z0-made field the PUT keeps (a Digest and
+   its hint, which the server sets). It depends on the op, the body and the caller's mask, never on a stored value of a hidden field. A shown
+   field is an edit by value (today's `Edits`).
+   - So a caller whose update row lists fields and whose mask hides a write-only field the list omits can never PUT
+     the record, only PATCH it. That is the authority fix, and policy.md's line on field lists says it, so a 403 on
+     the PUT of one's own GET is not reported as a bug.
+   - The edit set (`model.Edits`, `edits`) that the Rule and a row's field list judge takes it, so a row's field list
+     never misses a change (`write_edits_cover`, `put_needs_row`; control `put_named_only_breaks`).
+   - The Ref scope check (`asksTok`) asks the token only for a Ref the body names and changes (`changed`, refs.go
+     `inBody`), so on a PUT it is unchanged: a hidden Ref is changed when named (`ref_by_value_breaks`). For a shown
+     Ref, RefScope stands: a PATCH that sends an unchanged Ref again asks nothing (`shown_ref_resend_asks_nothing`).
+     RefScope's model has no mask, and one amendment line there says its "changes" reads "names" for an edge the
+     caller's mask hides.
+7. Each guard reads only its own field's stored and new value (the model's `step g (o g) (n g)`). A check that reads
+   a stored value to decide about another field is a Rule (under `hrule`, bounded by `write_declassify`) or is split.
+   Every guard accepts an unchanged value. An unchanged Enum is no move (`Actions`). HookSet and Generated compare by
+   `model.SameValue`. Strict's "a value outside Values returns to the Default" does not refuse a write that leaves
+   the field as it is.
+8. A hidden field that is neither guarded nor a Secret keeps today's behaviour and is never `unknown_field`: a PATCH
+   writes the body's value, and a PUT writes the body's value or the Default (or answers `required`). A PATCH that
+   names it and every PUT make it an edit the Rule judges (Go-must 6): a row that does not list it refuses the PUT
+   that wipes it.
+9. D235's order (the guards after the Rule) is not required by this law.
+10. A /batch is atomic, and its items run in order on the record each leaves.
+11. Table activation warns, and does not refuse, when a patch or update row's condition reads `$old.f` or `$new.f`
+    and some get row of the same table can hide `f`: its `fields` output leaves `f` out, or shows it under a
+    condition.
+    - Refusing such a table is a product decision.
+    - The check is syntactic and conservative. "The same caller" is over-approximated as any caller, so it may warn
+      too often.
+    - The same warning covers a get row whose condition reads a field that row's `fields` output hides (`hmk`,
+      `mask_reads_hidden_breaks`): no new leak, since the GET gives the bit away already.
+    - policy.md says it in one line: such a row tells its principals that field's bit with every answer. It sits with
+      the Unique line and the named-action line above.
+-/
+
+namespace Z0laws.MaskWrite
+
+/-- A record: a value or null for every field. -/
+abbrev Rec (F V : Type) := F → Option V
+
+/-- A body: `none` leaves the field out, `some v` names it with `v` (null included). -/
+abbrev Body (F V : Type) := F → Option (Option V)
+
+/-- The guarded fields, the guard (old, new) of every field, the PUT's fill, Check's field rules, `SameValue`, and the
+Refs whose target's read name the token lacks. -/
+structure Schema (F V : Type) where
+  guarded : F → Bool
+  step : F → Option V → Option V → Bool
+  dflt : F → Option V
+  valid : F → Option V → Bool
+  same : Option V → Option V → Bool
+  noScope : F → Bool
+
+inductive Op | patch | put
+  deriving DecidableEq
+
+/-- The answers that refuse, with the fields they list. -/
+inductive Code (F : Type)
+  | unknown (fs : Finset F) | invalid (fs : Finset F) | scope (fs : Finset F) | forbidden | guard (fs : Finset F)
+
+/-- The engine's configuration; `{}` is z0's. -/
+structure Cfg where
+  /-- a hidden guarded field is outside the caller's write -/
+  outGuarded : Bool := true
+  /-- a PUT writes every hidden field that is not outside, so it counts as changed; `false` is "changed = named"
+  on a PUT too (control) -/
+  putWrites : Bool := true
+  /-- every hidden field is outside (control) -/
+  outAll : Bool := false
+  /-- the guards before the Rule -/
+  guardFirst : Bool := false
+  /-- "changed" by value on a hidden field too (control) -/
+  refByValue : Bool := false
+
+variable {F V : Type} [Fintype F] [DecidableEq F]
+
+/-- Outside the caller's write: hidden and guarded (z0). -/
+def outF (c : Cfg) (S : Schema F V) (h : F → Bool) (g : F) : Bool :=
+  h g && (c.outAll || c.outGuarded && S.guarded g)
+
+/-- The new record: an outside field as stored; a PATCH merges the body, a PUT fills what the body leaves out. -/
+def newR (c : Cfg) (S : Schema F V) (h : F → Bool) (op : Op) (o : Rec F V) (b : Body F V) : Rec F V := fun g =>
+  if outF c S h g then o g else
+    match op with
+    | .patch => (b g).getD (o g)
+    | .put => (b g).getD (S.dflt g)
+
+/-- The provenance: the new value of `g` is the stored value of a field the caller does not see. -/
+def fromStore (c : Cfg) (S : Schema F V) (h : F → Bool) (op : Op) (b : Body F V) (g : F) : Bool :=
+  outF c S h g || match op with
+    | .patch => h g && (b g).isNone
+    | .put => false
+
+/-- z0's Check reads `g`: every field but those of `fromStore`. -/
+def checked (c : Cfg) (S : Schema F V) (h : F → Bool) (op : Op) (b : Body F V) (g : F) : Bool :=
+  !fromStore c S h op b g
+
+/-- The body changes `g` (RefScope's `asksTok`): it names `g`, and for a hidden `g` that is all (provenance); for a
+shown `g` its value changes. -/
+def changed (c : Cfg) (S : Schema F V) (h : F → Bool) (b : Body F V) (o n : Rec F V) (g : F) : Bool :=
+  (b g).isSome && (h g && !c.refByValue || !S.same (n g) (o g))
+
+/-- The provenance of a hidden field (`rd.named`): the write writes `g` from the client's side. A body that names it
+does; a PUT (a replace) writes every field that is not outside, with the body's value, its Default or null. -/
+def named (c : Cfg) (S : Schema F V) (h : F → Bool) (op : Op) (b : Body F V) (g : F) : Bool :=
+  (b g).isSome || (op == .put && c.putWrites && !outF c S h g)
+
+/-- The edit set the Rule and its rows' field lists judge (`model.Edits`): a hidden field by provenance (`named`), a
+shown field by value. -/
+def edits (c : Cfg) (S : Schema F V) (h : F → Bool) (op : Op) (b : Body F V) (o n : Rec F V) (g : F) : Bool :=
+  if h g then named c S h op b g else !S.same (n g) (o g)
+
+/-- A Rule over the stored record, the new record and the edit set. -/
+abbrev Rule (F V : Type) := Rec F V → Rec F V → (F → Bool) → Bool
+
+/-- An update row that lists fields: every edit is in the list `L`. It reads no value. -/
+def rowRule (L : F → Bool) : Rule F V := fun _ _ e => decide (∀ g, e g = true → L g = true)
+
+/-- One write of the caller on the stored record `o` with the Check predicate `chk h op b o n g` (Check reads `g`):
+the refusal, or the record committed. -/
+def runC (c : Cfg) (S : Schema F V) (mk : Rec F V → F → Bool) (rule : Rule F V)
+    (chk : (F → Bool) → Op → Body F V → Rec F V → Rec F V → F → Bool) (op : Op)
+    (o : Rec F V) (b : Body F V) : Except (Code F) (Rec F V) :=
+  let h := mk o
+  let n := newR c S h op o b
+  let un := Finset.univ.filter fun g => outF c S h g = true ∧ (b g).isSome = true
+  let iv := Finset.univ.filter fun g => chk h op b o n g = true ∧ S.valid g (n g) = false
+  let sc := Finset.univ.filter fun g => S.noScope g = true ∧ changed c S h b o n g = true
+  let gd := Finset.univ.filter fun g => S.step g (o g) (n g) = false
+  if un.Nonempty then .error (.unknown un)
+  else if iv.Nonempty then .error (.invalid iv)
+  else if sc.Nonempty then .error (.scope sc)
+  else if c.guardFirst = true ∧ gd.Nonempty then .error (.guard gd)
+  else if rule o n (edits c S h op b o n) = false then .error .forbidden
+  else if gd.Nonempty then .error (.guard gd)
+  else .ok n
+
+/-- The engine under `c` with z0's Check. -/
+def run' (c : Cfg) (S : Schema F V) (mk : Rec F V → F → Bool) (rule : Rule F V) (op : Op)
+    (o : Rec F V) (b : Body F V) : Except (Code F) (Rec F V) :=
+  runC c S mk rule (fun h op b _ _ g => checked c S h op b g) op o b
+
+/-- z0's write. -/
+def run (S : Schema F V) (mk : Rec F V → F → Bool) (rule : Rule F V) (op : Op) (o : Rec F V)
+    (b : Body F V) : Except (Code F) (Rec F V) :=
+  run' {} S mk rule op o b
+
+/-- The Rule's bit on a write. -/
+def bit (c : Cfg) (S : Schema F V) (mk : Rec F V → F → Bool) (rule : Rule F V) (op : Op) (o : Rec F V)
+    (b : Body F V) : Bool :=
+  rule o (newR c S (mk o) op o b) (edits c S (mk o) op b o (newR c S (mk o) op o b))
+
+/-- Two records that differ at most in `f`. -/
+def Twin (f : F) (r r' : Rec F V) : Prop := ∀ g, g ≠ f → r g = r' g
+
+/-- The same answer: the same refusal (with its field list), or two commits that differ at most in `f`. -/
+def Same (f : F) : Except (Code F) (Rec F V) → Except (Code F) (Rec F V) → Prop
+  | .error c, .error c' => c = c'
+  | .ok n, .ok n' => Twin f n n'
+  | _, _ => False
+
+omit [DecidableEq F] in
+lemma run_ok {c : Cfg} {S : Schema F V} {mk : Rec F V → F → Bool} {rule : Rule F V} {op : Op}
+    {o : Rec F V} {b : Body F V} {n : Rec F V} (h : run' c S mk rule op o b = .ok n) :
+    n = newR c S (mk o) op o b := by
+  simp only [run', runC] at h
+  split_ifs at h
+  exact (Except.ok.inj h).symm
+
+omit [Fintype F] [DecidableEq F] in
+lemma newR_twin (c : Cfg) (S : Schema F V) (h : F → Bool) (op : Op) (b : Body F V) (o o' : Rec F V) (f : F)
+    (ht : Twin f o o') : Twin f (newR c S h op o b) (newR c S h op o' b) := by
+  intro g hg
+  simp only [newR, ht g hg]
+
+omit [Fintype F] [DecidableEq F] in
+/-- The edit set carries nothing of a hidden `f`: it is the same on two twins. -/
+lemma edits_twin (c : Cfg) (S : Schema F V) (h : F → Bool) (op : Op) (b : Body F V) (o o' n n' : Rec F V) (f : F)
+    (hf : h f = true) (ht : Twin f o o') (hn : Twin f n n') : edits c S h op b o n = edits c S h op b o' n' := by
+  funext g
+  by_cases hgf : g = f
+  · subst hgf; simp [edits, hf]
+  · simp only [edits, ht g hgf, hn g hgf]
+
+/-- Rule (declassification): "for a caller whose mask hides `f`, two stored records that differ only in `f` get the
+same answer, or the Rule's bits differ on them and one answer is `forbidden`": the guards, Check, the scope check and
+the field lists never carry `f`; a guarded `f` keeps its stored value. Any order of the Rule and the guards. -/
+theorem declassify_any_order (c : Cfg) (hc1 : c.outGuarded = true) (hc2 : c.outAll = false)
+    (hc3 : c.refByValue = false) (S : Schema F V) (hrefl : ∀ g a, S.step g a a = true)
+    (hcover : ∀ g a a', S.step g a a' = false → S.guarded g = true)
+    (mk : Rec F V → F → Bool) (rule : Rule F V) (f : F)
+    (hmk : ∀ r r', mk r f = true → Twin f r r' → mk r = mk r')
+    (op : Op) (b : Body F V) (o o' : Rec F V) (hf : mk o f = true) (ht : Twin f o o') :
+    (Same f (run' c S mk rule op o b) (run' c S mk rule op o' b) ∨
+      bit c S mk rule op o b ≠ bit c S mk rule op o' b ∧
+        (run' c S mk rule op o b = .error .forbidden ∨ run' c S mk rule op o' b = .error .forbidden)) ∧
+      ∀ n, run' c S mk rule op o b = .ok n → S.guarded f = true → n f = o f := by
+  have hm := hmk o o' hf ht
+  have hn := newR_twin c S (mk o) op b o o' f ht
+  have hc : ∀ g, checked c S (mk o) op b g = true →
+      newR c S (mk o) op o b g = newR c S (mk o) op o' b g := by
+    intro g hg
+    by_cases hgf : g = f
+    · subst hgf
+      cases op <;> cases hb : b g <;> cases hgd : S.guarded g <;>
+        simp_all [checked, fromStore, newR, outF]
+    · exact hn g hgf
+  have hiv : (Finset.univ.filter fun g => checked c S (mk o) op b g = true ∧
+        S.valid g (newR c S (mk o) op o b g) = false) =
+      Finset.univ.filter fun g => checked c S (mk o) op b g = true ∧
+        S.valid g (newR c S (mk o) op o' b g) = false := by
+    apply Finset.filter_congr
+    intro g _
+    constructor
+    · rintro ⟨h1, h2⟩; exact ⟨h1, by rw [← hc g h1]; exact h2⟩
+    · rintro ⟨h1, h2⟩; exact ⟨h1, by rw [hc g h1]; exact h2⟩
+  have hsc : (Finset.univ.filter fun g => S.noScope g = true ∧
+        changed c S (mk o) b o (newR c S (mk o) op o b) g = true) =
+      Finset.univ.filter fun g => S.noScope g = true ∧
+        changed c S (mk o) b o' (newR c S (mk o) op o' b) g = true := by
+    apply Finset.filter_congr
+    intro g _
+    by_cases hgf : g = f
+    · subst hgf
+      simp [changed, hf, hc3]
+    · simp only [changed, ht g hgf, hn g hgf]
+  have hgd : (Finset.univ.filter fun g => S.step g (o g) (newR c S (mk o) op o b g) = false) =
+      Finset.univ.filter fun g => S.step g (o' g) (newR c S (mk o) op o' b g) = false := by
+    apply Finset.filter_congr
+    intro g _
+    by_cases hgf : g = f
+    · subst hgf
+      by_cases hg : S.guarded g = true
+      · simp [newR, outF, hf, hrefl, hc1, hg]
+      · have hs : ∀ a a', S.step g a a' = true := fun a a' => by
+          by_contra hne
+          exact hg (hcover g a a' (by simpa using hne))
+        simp [hs]
+    · rw [ht g hgf, hn g hgf]
+  refine ⟨?_, fun n hrun hg => ?_⟩
+  · simp only [run', runC, bit, ← hm]
+    rw [hiv, hsc, hgd]
+    split_ifs <;> first
+      | (left; simp [Same, hn]; done)
+      | (right; refine ⟨?_, by simp⟩; simp_all)
+  · rw [run_ok hrun]
+    simp [newR, outF, hf, hg, hc1]
+
+/-- Rule: "for a caller whose mask hides `f`, any write answers the same on two stored records that differ only in
+`f` (the code and its field list, or commits that differ only in `f`), and a guarded `f` keeps its stored value",
+whichever order the Rule and the guards run in, once every hidden guarded field is outside. -/
+theorem noninterference_any_order (c : Cfg) (hc1 : c.outGuarded = true) (hc2 : c.outAll = false)
+    (hc3 : c.refByValue = false) (S : Schema F V) (hrefl : ∀ g a, S.step g a a = true)
+    (hcover : ∀ g a a', S.step g a a' = false → S.guarded g = true)
+    (mk : Rec F V → F → Bool) (rule : Rule F V) (f : F)
+    (hmk : ∀ r r', mk r f = true → Twin f r r' → mk r = mk r')
+    (hrule : ∀ o o' n n' e, mk o f = true → Twin f o o' → Twin f n n' → rule o n e = rule o' n' e)
+    (op : Op) (b : Body F V) (o o' : Rec F V) (hf : mk o f = true) (ht : Twin f o o') :
+    Same f (run' c S mk rule op o b) (run' c S mk rule op o' b) ∧
+      ∀ n, run' c S mk rule op o b = .ok n → S.guarded f = true → n f = o f := by
+  obtain ⟨h1, h2⟩ := declassify_any_order c hc1 hc2 hc3 S hrefl hcover mk rule f hmk op b o o' hf ht
+  refine ⟨?_, h2⟩
+  rcases h1 with h | ⟨hr, _⟩
+  · exact h
+  · have hn := newR_twin c S (mk o) op b o o' f ht
+    have := (hrule o o' _ _ (edits c S (mk o) op b o (newR c S (mk o) op o b)) hf ht hn).trans
+      (congrArg (rule o' (newR c S (mk o) op o' b)) (edits_twin c S (mk o) op b o o' _ _ f hf ht hn))
+    simp only [bit, ← hmk o o' hf ht] at hr
+    exact absurd this hr
+
+omit [DecidableEq F] in
+/-- A write answers `forbidden`, or exactly what it answers under the always-allow Rule. -/
+lemma run_allow (c : Cfg) (S : Schema F V) (mk : Rec F V → F → Bool) (rule : Rule F V) (op : Op)
+    (o : Rec F V) (b : Body F V) :
+    run' c S mk rule op o b = .error .forbidden ∨ run' c S mk rule op o b = run' c S mk (fun _ _ _ => true) op o b := by
+  simp only [run', runC]
+  split_ifs <;> simp_all
+
+/-- Rule (z0, declassification): "the only answer a hidden `f` can change is the Rule's one bit": where the twins'
+answers differ, the Rule's bits differ and one is `forbidden`; and each answer is `forbidden` or, up to `f`, the answer
+of the always-allow Rule on the other twin, which carries nothing of `f`. -/
+theorem write_declassify (S : Schema F V) (hrefl : ∀ g a, S.step g a a = true)
+    (hcover : ∀ g a a', S.step g a a' = false → S.guarded g = true)
+    (mk : Rec F V → F → Bool) (rule : Rule F V) (f : F)
+    (hmk : ∀ r r', mk r f = true → Twin f r r' → mk r = mk r')
+    (op : Op) (b : Body F V) (o o' : Rec F V) (hf : mk o f = true) (ht : Twin f o o') :
+    (Same f (run S mk rule op o b) (run S mk rule op o' b) ∨
+      bit {} S mk rule op o b ≠ bit {} S mk rule op o' b ∧
+        (run S mk rule op o b = .error .forbidden ∨ run S mk rule op o' b = .error .forbidden)) ∧
+    (run S mk rule op o b = .error .forbidden ∨
+      Same f (run S mk rule op o b) (run S mk (fun _ _ _ => true) op o' b)) ∧
+    (run S mk rule op o' b = .error .forbidden ∨
+      Same f (run S mk rule op o' b) (run S mk (fun _ _ _ => true) op o b)) := by
+  have ht' : Twin f o' o := fun g hg => (ht g hg).symm
+  have hf' : mk o' f = true := by rw [← hmk o o' hf ht]; exact hf
+  have hT := fun x y (hx : mk x f = true) (hxy : Twin f x y) =>
+    (noninterference_any_order {} rfl rfl rfl S hrefl hcover mk (fun _ _ _ => true) f hmk
+      (fun _ _ _ _ _ _ _ _ => rfl) op b x y hx hxy).1
+  refine ⟨(declassify_any_order {} rfl rfl rfl S hrefl hcover mk rule f hmk op b o o' hf ht).1, ?_, ?_⟩
+  · rcases run_allow {} S mk rule op o b with h | h
+    · exact Or.inl h
+    · exact Or.inr (by simp only [run] at h ⊢; rw [h]; exact hT o o' hf ht)
+  · rcases run_allow {} S mk rule op o' b with h | h
+    · exact Or.inl h
+    · exact Or.inr (by simp only [run] at h ⊢; rw [h]; exact hT o' o hf' ht')
+
+/-- Rule (z0): "for a caller whose mask hides `f`, any write answers the same on two stored records that differ only
+in `f`, and a guarded `f` keeps its stored value". -/
+theorem write_noninterference (S : Schema F V) (hrefl : ∀ g a, S.step g a a = true)
+    (hcover : ∀ g a a', S.step g a a' = false → S.guarded g = true)
+    (mk : Rec F V → F → Bool) (rule : Rule F V) (f : F)
+    (hmk : ∀ r r', mk r f = true → Twin f r r' → mk r = mk r')
+    (hrule : ∀ o o' n n' e, mk o f = true → Twin f o o' → Twin f n n' → rule o n e = rule o' n' e)
+    (op : Op) (b : Body F V) (o o' : Rec F V) (hf : mk o f = true) (ht : Twin f o o') :
+    Same f (run S mk rule op o b) (run S mk rule op o' b) ∧
+      ∀ n, run S mk rule op o b = .ok n → S.guarded f = true → n f = o f :=
+  noninterference_any_order {} rfl rfl rfl S hrefl hcover mk rule f hmk hrule op b o o' hf ht
+
+/-- Positive example: with every hidden guarded field outside, the guards before the Rule leak nothing either. -/
+theorem guard_first_noninterfering (S : Schema F V) (hrefl : ∀ g a, S.step g a a = true)
+    (hcover : ∀ g a a', S.step g a a' = false → S.guarded g = true)
+    (mk : Rec F V → F → Bool) (rule : Rule F V) (f : F)
+    (hmk : ∀ r r', mk r f = true → Twin f r r' → mk r = mk r')
+    (hrule : ∀ o o' n n' e, mk o f = true → Twin f o o' → Twin f n n' → rule o n e = rule o' n' e)
+    (op : Op) (b : Body F V) (o o' : Rec F V) (hf : mk o f = true) (ht : Twin f o o') :
+    Same f (run' { guardFirst := true } S mk rule op o b) (run' { guardFirst := true } S mk rule op o' b) :=
+  (noninterference_any_order { guardFirst := true } rfl rfl rfl S hrefl hcover mk rule f hmk hrule op b o o' hf
+    ht).1
+
+/-- A sequence of writes on one record (a /batch, or the caller's writes in a row): the first refusal, or the last
+record. -/
+def runs (S : Schema F V) (mk : Rec F V → F → Bool) (rule : Rule F V) :
+    List (Op × Body F V) → Rec F V → Except (Code F) (Rec F V)
+  | [], o => .ok o
+  | w :: ws, o => match run S mk rule w.1 o w.2 with
+    | .error c => .error c
+    | .ok n => runs S mk rule ws n
+
+/-- Rule: "any sequence of writes by a caller from whom `f` is hidden on every record answers the same on two stored
+records that differ only in `f`, and leaves a guarded `f` as stored". -/
+theorem batch_noninterference (S : Schema F V) (hrefl : ∀ g a, S.step g a a = true)
+    (hcover : ∀ g a a', S.step g a a' = false → S.guarded g = true)
+    (mk : Rec F V → F → Bool) (rule : Rule F V) (f : F)
+    (hmk : ∀ r r', mk r f = true → Twin f r r' → mk r = mk r')
+    (hrule : ∀ o o' n n' e, mk o f = true → Twin f o o' → Twin f n n' → rule o n e = rule o' n' e)
+    (hall : ∀ r, mk r f = true) (ws : List (Op × Body F V)) (o o' : Rec F V) (ht : Twin f o o') :
+    Same f (runs S mk rule ws o) (runs S mk rule ws o') ∧
+      ∀ n, runs S mk rule ws o = .ok n → S.guarded f = true → n f = o f := by
+  induction ws generalizing o o' with
+  | nil =>
+    refine ⟨ht, fun n h _ => ?_⟩
+    simp only [runs, Except.ok.injEq] at h
+    rw [h]
+  | cons w ws ih =>
+    obtain ⟨hs, hk⟩ := write_noninterference S hrefl hcover mk rule f hmk hrule w.1 w.2 o o' (hall o) ht
+    simp only [runs]
+    revert hs hk
+    cases run S mk rule w.1 o w.2 <;> cases run S mk rule w.1 o' w.2 <;> intro hs hk <;>
+      simp only [Same] at hs
+    · simp [Same, hs]
+    · exact ⟨(ih _ _ hs).1, fun n h hg => by rw [(ih _ _ hs).2 n h hg, hk _ rfl hg]⟩
+
+omit [DecidableEq F] in
+/-- Rule: "a body that names a hidden guarded field answers as an unknown field, whatever its value". -/
+theorem named_outside_unknown (S : Schema F V) (mk : Rec F V → F → Bool) (rule : Rule F V)
+    (op : Op) (o : Rec F V) (b : Body F V) (g : F) (v : Option V) (hh : mk o g = true) (hg : S.guarded g = true)
+    (hb : b g = some v) :
+    ∃ fs, run S mk rule op o b = .error (.unknown fs) ∧ g ∈ fs := by
+  have hin : g ∈ Finset.univ.filter fun g => outF {} S (mk o) g = true ∧ (b g).isSome = true := by
+    simp [outF, hh, hg, hb]
+  have hne : (Finset.univ.filter fun g => outF {} S (mk o) g = true ∧ (b g).isSome = true).Nonempty := ⟨g, hin⟩
+  exact ⟨_, by simp only [run, run', runC, hne, ↓reduceIte], hin⟩
+
+/-- The body of the caller's GET: every shown field with its value, every hidden one left out. -/
+def getBody (h : F → Bool) (o : Rec F V) : Body F V := fun g => if h g then none else some (o g)
+
+omit [DecidableEq F] in
+/-- Rule: "the PUT of the caller's own GET keeps every hidden guarded field, required or not": it never answers
+`unknown`, `scope` or `guard`, its `invalid` lists no hidden guarded field, and it keeps every shown and every guarded
+field (a hidden write-only field takes its Default, as today). -/
+theorem put_of_get_keeps (S : Schema F V) (hrefl : ∀ g a, S.step g a a = true)
+    (hcover : ∀ g a a', S.step g a a' = false → S.guarded g = true) (hsame : ∀ a, S.same a a = true)
+    (mk : Rec F V → F → Bool) (rule : Rule F V) (o : Rec F V) :
+    (∀ c, run S mk rule .put o (getBody (mk o) o) = .error c →
+      c = .forbidden ∨ ∃ fs, c = .invalid fs ∧ ∀ g ∈ fs, mk o g = true → S.guarded g = false) ∧
+    (∀ n, run S mk rule .put o (getBody (mk o) o) = .ok n →
+      ∀ g, (mk o g = false ∨ S.guarded g = true) → n g = o g) := by
+  have keep : ∀ g, (mk o g = false ∨ S.guarded g = true) →
+      newR {} S (mk o) .put o (getBody (mk o) o) g = o g := by
+    intro g hg
+    rcases hg with hg | hg <;> by_cases hh : mk o g = true <;> simp_all [newR, outF, getBody]
+  have hun : ¬(Finset.univ.filter fun g => outF {} S (mk o) g = true ∧
+      (getBody (mk o) o g).isSome = true).Nonempty := by
+    rintro ⟨g, hg⟩
+    simp only [outF, getBody] at hg
+    by_cases hh : mk o g = true <;> simp_all
+  have hsc : ¬(Finset.univ.filter fun g => S.noScope g = true ∧
+      changed {} S (mk o) (getBody (mk o) o) o (newR {} S (mk o) .put o (getBody (mk o) o)) g = true).Nonempty := by
+    rintro ⟨g, hg⟩
+    rw [Finset.mem_filter] at hg
+    by_cases hh : mk o g = true
+    · simp [changed, getBody, hh] at hg
+    · have hk := keep g (Or.inl (by simpa using hh))
+      simp [changed, getBody, hh, hk, hsame] at hg
+  have hgd : ¬(Finset.univ.filter fun g =>
+      S.step g (o g) (newR {} S (mk o) .put o (getBody (mk o) o) g) = false).Nonempty := by
+    rintro ⟨g, hg⟩
+    simp only [Finset.mem_filter, Finset.mem_univ, true_and] at hg
+    rw [keep g (Or.inr (hcover _ _ _ hg)), hrefl] at hg
+    exact absurd hg (by simp)
+  refine ⟨fun c h => ?_, fun n h => by rw [run_ok h]; exact keep⟩
+  simp only [run, run', runC] at h
+  split_ifs at h
+  all_goals first
+    | exact (hun ‹_›).elim
+    | exact (hsc ‹_›).elim
+    | exact (hgd ‹_›).elim
+    | exact absurd (‹_ ∧ _›).1 (by decide)
+    | exact Or.inl (Except.error.inj h).symm
+    | skip
+  refine Or.inr ⟨_, (Except.error.inj h).symm, fun g hg hh => ?_⟩
+  simp only [checked, fromStore, outF] at hg
+  cases hgg : S.guarded g <;> simp_all
+
+omit [DecidableEq F] in
+/-- Rule: "a field that is not guarded, hidden or shown, named in a body is written as the body says and is never
+refused as unknown" (the write-only field keeps today's behaviour). -/
+theorem write_only_writes (S : Schema F V) (mk : Rec F V → F → Bool) (rule : Rule F V) (op : Op)
+    (o : Rec F V) (b : Body F V) (g : F) (v : Option V) (hg : S.guarded g = false) (hb : b g = some v) :
+    (∀ n, run S mk rule op o b = .ok n → n g = v) ∧
+      ∀ fs, run S mk rule op o b = .error (.unknown fs) → g ∉ fs := by
+  refine ⟨fun n h => ?_, fun fs h => ?_⟩
+  · rw [run_ok h]
+    cases op <;> simp [newR, outF, hg, hb]
+  · simp only [run, run', runC] at h
+    split_ifs at h <;> simp only [Except.error.injEq, reduceCtorEq] at h
+    simp only [Code.unknown.injEq] at h
+    subst h
+    simp [outF, hg]
+
+omit [DecidableEq F] in
+/-- A write that commits had the Rule allow it on its edit set. -/
+lemma run_ok_rule {c : Cfg} {S : Schema F V} {mk : Rec F V → F → Bool} {rule : Rule F V} {op : Op}
+    {o : Rec F V} {b : Body F V} {n : Rec F V} (h : run' c S mk rule op o b = .ok n) :
+    rule o n (edits c S (mk o) op b o n) = true := by
+  have hn := run_ok h
+  subst hn
+  simp only [run', runC] at h
+  split_ifs at h
+  simp_all
+
+omit [DecidableEq F] in
+/-- Rule: "every field a write changes is an edit the Rule judged": a write that commits had the Rule allow its
+edit set, and every field whose new value differs from the stored one is in that set, a hidden one by provenance (a
+PATCH names it, or a PUT writes it). So a row's field list never misses a change. -/
+theorem write_edits_cover (S : Schema F V) (hsame : ∀ a a', S.same a a' = true → a = a')
+    (mk : Rec F V → F → Bool) (rule : Rule F V) (op : Op) (o : Rec F V) (b : Body F V) (n : Rec F V)
+    (h : run S mk rule op o b = .ok n) :
+    rule o n (edits {} S (mk o) op b o n) = true ∧ ∀ g, n g ≠ o g → edits {} S (mk o) op b o n g = true := by
+  refine ⟨run_ok_rule h, fun g hg => ?_⟩
+  have hn := run_ok h
+  subst hn
+  simp only [edits]
+  split_ifs with hh
+  · cases op <;> cases hb : b g <;> cases hgd : S.guarded g <;> simp_all [named, newR, outF]
+  · cases hs : S.same (newR {} S (mk o) op o b g) (o g)
+    · rfl
+    · exact absurd (hsame _ _ hs) hg
+
+omit [DecidableEq F] in
+/-- Rule: "on a PUT, every hidden field that is not outside counts as changed, so the update
+row's field list judges it": a PUT that a row listing `L` lets commit has every hidden write-only field in `L`,
+whatever the body and the stored values. A PATCH keeps "changed = named" (`edits`, `named`). -/
+theorem put_needs_row (S : Schema F V) (mk : Rec F V → F → Bool) (L : F → Bool) (o : Rec F V) (b : Body F V)
+    (n : Rec F V) (h : run S mk (rowRule L) .put o b = .ok n) (g : F) (hh : mk o g = true)
+    (hg : S.guarded g = false) : L g = true := by
+  have hr := run_ok_rule h
+  simp only [rowRule, decide_eq_true_eq] at hr
+  exact hr g (by simp [edits, named, outF, hh, hg])
+
+/-! ## Witness and controls: a clerk whose get hides `vip` (Immutable) and `note` (a write-only Ref) -/
+
+inductive MF | name | vip | note
+  deriving DecidableEq
+
+instance : Fintype MF := ⟨⟨([MF.name, MF.vip, MF.note] : List MF), by decide⟩, fun x => by cases x <;> decide⟩
+
+/-- `vip` is guarded (its guard keeps its value; no other field's guard refuses); every Default is 0; `note` holding
+9 and `vip` holding 7 break rules tightened since they were stored; the token may read every Ref's target. -/
+def S0 : Schema MF ℕ where
+  guarded g := g == .vip
+  step g a b := g != .vip || a == b
+  dflt _ := some 0
+  valid g v := !(g == .note && v == some 9) && !(g == .vip && v == some 7)
+  same a b := a == b
+  noScope _ := false
+
+/-- A guarded list narrower than the guards: `vip` is compared but not listed. -/
+def S1 : Schema MF ℕ := { S0 with guarded := fun _ => false }
+
+/-- The token lacks the read name of `note`'s target. -/
+def S2 : Schema MF ℕ := { S0 with noScope := fun g => g == .note }
+
+/-- The clerk's mask in the controls: `vip` and `note` hidden on every record. -/
+def mk0 : Rec MF ℕ → MF → Bool := fun _ g => g != .name
+
+/-- A mask that reads the record: `note` always hidden, `vip` hidden where `name` is 1. -/
+def mkR : Rec MF ℕ → MF → Bool := fun r g => g == .note || (g == .vip && r .name == some 1)
+
+/-- A mask that reads the field it hides: `vip` hidden where it is 1. -/
+def mkV : Rec MF ℕ → MF → Bool := fun r g => g == .note || (g == .vip && r .vip == some 1)
+
+/-- A mask that shows `note`. -/
+def mkS : Rec MF ℕ → MF → Bool := fun _ g => g == .vip
+
+def allow : Rule MF ℕ := fun _ _ _ => true
+def deny : Rule MF ℕ := fun _ _ _ => false
+/-- A Rule that reads the hidden `vip`: "may write a non-VIP record". -/
+def ruleVip : Rule MF ℕ := fun o _ _ => o .vip == some 0
+/-- An update row whose field list is `name` alone (a `fields ["note"]` row, renamed to this schema). -/
+def onlyName : Rule MF ℕ := rowRule fun g => g == .name
+/-- An update row whose field list is `name` and `note`. -/
+def nameNote : Rule MF ℕ := rowRule fun g => g == .name || g == .note
+
+def rec3 (nm vp nt : ℕ) : Rec MF ℕ := fun | .name => some nm | .vip => some vp | .note => some nt
+
+def oA : Rec MF ℕ := rec3 1 0 1
+def oB : Rec MF ℕ := rec3 1 1 1
+def oC : Rec MF ℕ := rec3 1 0 9
+def oE : Rec MF ℕ := rec3 1 7 1
+def oF : Rec MF ℕ := rec3 1 0 5
+
+def setVip : Body MF ℕ := fun g => if g = .vip then some (some 1) else none
+def setName : Body MF ℕ := fun g => if g = .name then some (some 2) else none
+def setNote : Body MF ℕ := fun g => if g = .note then some (some 5) else none
+def setNote9 : Body MF ℕ := fun g => if g = .note then some (some 9) else none
+
+inductive Tag | ok | unknown | invalid | scope | forbidden | guard
+  deriving DecidableEq
+
+def tag {R : Type} : Except (Code MF) R → Tag
+  | .ok _ => .ok
+  | .error (.unknown _) => .unknown
+  | .error (.invalid _) => .invalid
+  | .error (.scope _) => .scope
+  | .error .forbidden => .forbidden
+  | .error (.guard _) => .guard
+
+/-- Non-vacuity: every hypothesis of `write_noninterference` holds for the record-dependent mask `mkR` with
+`f := vip` (which does read the record: it shows `vip` where `name` is 2); `oA` and `oB` differ in the hidden `vip`,
+`oC` and `oA` in the hidden `note`; a PATCH of `name` commits on both twins, and a PATCH of the write-only `note`
+commits with 5. -/
+theorem write_witness :
+    (∀ g a, S0.step g a a = true) ∧ (∀ g a a', S0.step g a a' = false → S0.guarded g = true) ∧
+    (∀ a, S0.same a a = true) ∧
+    (∀ r r', mkR r .vip = true → Twin .vip r r' → mkR r = mkR r') ∧
+    (∀ o o' n n' e, mkR o .vip = true → Twin .vip o o' → Twin .vip n n' → nameNote o n e = nameNote o' n' e) ∧
+    mkR (rec3 2 0 1) .vip = false ∧
+    Twin .vip oA oB ∧ oA .vip ≠ oB .vip ∧ Twin .note oC oA ∧ oC .note ≠ oA .note ∧
+    mkR oA .vip = true ∧ mkR oA .note = true ∧
+    tag (run S0 mkR nameNote .patch oA setName) = .ok ∧ tag (run S0 mkR nameNote .patch oB setName) = .ok ∧
+    (run S0 mkR nameNote .patch oA setNote).toOption.map (· .note) = some (some 5) := by
+  refine ⟨fun g _ => by cases g <;> simp [S0], fun g a a' h => by cases g <;> simp_all [S0],
+    fun _ => by simp [S0], fun r r' _ ht => ?_, fun _ _ _ _ _ _ _ _ => rfl, by decide, ?_, by decide, ?_,
+    by decide, by decide, by decide, by decide, by decide, by decide⟩
+  · funext g; simp [mkR, ht .name (by decide)]
+  · intro g hg; cases g <;> simp_all [oA, oB, rec3]
+  · intro g hg; cases g <;> simp_all [oA, oC, rec3]
+
+/-- The earlier engine: no field outside, the guards before the Rule. -/
+def oldEngine : Cfg := { outGuarded := false, guardFirst := true }
+/-- The engine at D235: no field outside, the guards after the Rule. -/
+def atD235 : Cfg := { outGuarded := false }
+/-- Every hidden field outside. -/
+def hideAll : Cfg := { outAll := true }
+
+/-- Control (the earlier engine, no field outside, the guards first): a clerk the Rule refuses sends `vip := 1`:
+`guard` where `vip` is 0, `forbidden` where it is 1. z0 with the guards first (and z0) answers `unknown` on both. -/
+theorem no_outside_guard_first_breaks :
+    tag (run' oldEngine S0 mk0 deny .patch oA setVip) = .guard ∧
+    tag (run' oldEngine S0 mk0 deny .patch oB setVip) = .forbidden ∧
+    tag (run' { guardFirst := true } S0 mk0 deny .patch oA setVip) = .unknown ∧
+    tag (run' { guardFirst := true } S0 mk0 deny .patch oB setVip) = .unknown ∧
+    tag (run S0 mk0 deny .patch oA setVip) = .unknown ∧ tag (run S0 mk0 deny .patch oB setVip) = .unknown := by
+  decide
+
+/-- Control (the engine at D235: no field outside, a sent hidden guarded field compared after the Rule): a clerk the
+Rule allows sends `vip := 1`: `guard` where `vip` is 0, a commit where it is 1; the PUT of the clerk's own GET fills
+`vip` with its Default 0: a commit where it is 0, `guard` where it is 1. z0: `unknown` on both, and the PUT commits on
+both. -/
+theorem sent_compare_breaks :
+    tag (run' atD235 S0 mk0 allow .patch oA setVip) = .guard ∧
+    tag (run' atD235 S0 mk0 allow .patch oB setVip) = .ok ∧
+    tag (run' atD235 S0 mk0 allow .put oA (getBody (mk0 oA) oA)) = .ok ∧
+    tag (run' atD235 S0 mk0 allow .put oB (getBody (mk0 oB) oB)) = .guard ∧
+    tag (run S0 mk0 allow .patch oA setVip) = .unknown ∧ tag (run S0 mk0 allow .patch oB setVip) = .unknown ∧
+    tag (run S0 mk0 allow .put oA (getBody (mk0 oA) oA)) = .ok ∧
+    tag (run S0 mk0 allow .put oB (getBody (mk0 oB) oB)) = .ok := by
+  decide
+
+/-- Control (P-1, a guarded list narrower than the guards: `hcover` fails): `vip` is compared but not listed, so it is
+not outside: a PATCH `vip := 1` answers `guard` where `vip` is 0 and commits where it is 1; z0's derived list answers
+`unknown` on both. -/
+theorem narrow_guarded_breaks :
+    S1.step .vip (some 0) (some 1) = false ∧ S1.guarded .vip = false ∧
+    tag (run S1 mk0 allow .patch oA setVip) = .guard ∧ tag (run S1 mk0 allow .patch oB setVip) = .ok ∧
+    tag (run S0 mk0 allow .patch oA setVip) = .unknown ∧ tag (run S0 mk0 allow .patch oB setVip) = .unknown := by
+  decide
+
+/-- Control (every hidden field outside): the clerk's PATCH of the write-only `note` is refused; z0 writes it. -/
+theorem hide_all_breaks :
+    tag (run' hideAll S0 mk0 allow .patch oA setNote) = .unknown ∧
+    (run S0 mk0 allow .patch oA setNote).toOption.map (· .note) = some (some 5) := by
+  decide
+
+/-- `note` has no Default. -/
+def S3 : Schema MF ℕ := { S0 with dflt := fun g => if g = .note then none else some 0 }
+
+/-- Control ("changed = named" on a PUT too, as in an earlier z0): the clerk's update row lists `name` alone. The
+PATCH of the write-only `note` is `forbidden` on both engines. The PUT of the clerk's own GET leaves `note` out, so
+`note` is no edit: the PUT commits and wipes it (1 to null), a change outside its edit set (`write_edits_cover`
+fails), though the row lets the clerk neither read nor write `note`. z0: the PUT writes `note`, so it is an edit and
+the row refuses it; a row that lists `note` lets the same PUT commit and write null. -/
+theorem put_named_only_breaks :
+    tag (run' { putWrites := false } S3 mk0 onlyName .patch oA setNote) = .forbidden ∧
+    tag (run S3 mk0 onlyName .patch oA setNote) = .forbidden ∧
+    (run' { putWrites := false } S3 mk0 onlyName .put oA (getBody (mk0 oA) oA)).toOption.map (· .note) =
+      some none ∧ oA .note = some 1 ∧
+    edits { putWrites := false } S3 (mk0 oA) .put (getBody (mk0 oA) oA) oA
+      (newR { putWrites := false } S3 (mk0 oA) .put oA (getBody (mk0 oA) oA)) .note = false ∧
+    tag (run S3 mk0 onlyName .put oA (getBody (mk0 oA) oA)) = .forbidden ∧
+    (run S3 mk0 nameNote .put oA (getBody (mk0 oA) oA)).toOption.map (· .note) = some none := by
+  decide
+
+/-- Control (Check on every field, a hidden field the PATCH leaves out included): a PATCH of `name` answers `invalid`
+where the hidden `note` holds 9 and commits where it holds 1; z0 commits on both. -/
+theorem check_all_breaks :
+    tag (runC {} S0 mk0 allow (fun _ _ _ _ _ _ => true) .patch oC setName) = .invalid ∧
+    tag (runC {} S0 mk0 allow (fun _ _ _ _ _ _ => true) .patch oA setName) = .ok ∧
+    tag (run S0 mk0 allow .patch oC setName) = .ok ∧ tag (run S0 mk0 allow .patch oA setName) = .ok := by
+  decide
+
+/-- Control (Check on an outside field, the `outF` side of `fromStore` dropped): the PUT of the clerk's own GET
+answers `invalid` where the stored `vip` is 7 (a rule tightened since) and commits where it is 0; z0 commits on both. -/
+theorem check_outside_breaks :
+    tag (runC {} S0 mk0 allow (fun h op b _ _ g => !(match op with
+      | .patch => h g && (b g).isNone
+      | .put => false)) .put oE (getBody (mk0 oE) oE)) = .invalid ∧
+    tag (runC {} S0 mk0 allow (fun h op b _ _ g => !(match op with
+      | .patch => h g && (b g).isNone
+      | .put => false)) .put oA (getBody (mk0 oA) oA)) = .ok ∧
+    tag (run S0 mk0 allow .put oE (getBody (mk0 oE) oE)) = .ok ∧
+    tag (run S0 mk0 allow .put oA (getBody (mk0 oA) oA)) = .ok := by
+  decide
+
+/-- Control (Check skipped by comparing values, not by provenance): a PATCH that sends the hidden `note` the value 9,
+which the rule refuses, commits where `note` holds 9 and answers `invalid` where it holds 1 (a guess oracle); z0
+answers `invalid` on both. -/
+theorem check_by_equality_breaks :
+    tag (runC {} S0 mk0 allow (fun h _ _ o n g => !(h g && n g == o g)) .patch oC setNote9) = .ok ∧
+    tag (runC {} S0 mk0 allow (fun h _ _ o n g => !(h g && n g == o g)) .patch oA setNote9) = .invalid ∧
+    tag (run S0 mk0 allow .patch oC setNote9) = .invalid ∧ tag (run S0 mk0 allow .patch oA setNote9) = .invalid := by
+  decide
+
+/-- Control (the Ref scope check judges "changed" by value on a hidden Ref): a token without the read name of
+`note`'s target sends `note := 5`: a commit where the hidden `note` holds 5, `scope` where it holds 1; z0 (named is
+changed, for a hidden Ref) answers `scope` on both. -/
+theorem ref_by_value_breaks :
+    tag (run' { refByValue := true } S2 mk0 allow .patch oF setNote) = .ok ∧
+    tag (run' { refByValue := true } S2 mk0 allow .patch oA setNote) = .scope ∧
+    tag (run S2 mk0 allow .patch oF setNote) = .scope ∧ tag (run S2 mk0 allow .patch oA setNote) = .scope := by
+  decide
+
+/-- Positive (RefScope kept for a shown Ref): a caller who sees `note` and sends its stored value again asks nothing
+and commits; a change asks the scope. -/
+theorem shown_ref_resend_asks_nothing :
+    tag (run S2 mkS allow .patch oF setNote) = .ok ∧ tag (run S2 mkS allow .patch oA setNote) = .scope := by
+  decide
+
+/-- Control (`hrule` is needed): a Rule "may write a non-VIP record" reads the hidden `vip`: a PATCH of `name` commits
+where `vip` is 0 and answers `forbidden` where it is 1, the one bit `write_declassify` allows. -/
+theorem rule_reads_hidden_breaks :
+    tag (run S0 mk0 ruleVip .patch oA setName) = .ok ∧ tag (run S0 mk0 ruleVip .patch oB setName) = .forbidden := by
+  decide
+
+/-- Control (`hmk` is needed): a mask that hides `vip` only where it is 1: a PATCH `vip := 1` answers `unknown` where
+`vip` is 1 (hidden) and `guard` where it is 0 (shown, so not outside). -/
+theorem mask_reads_hidden_breaks :
+    mkV oB .vip = true ∧ Twin .vip oB oA ∧
+    tag (run S0 mkV allow .patch oB setVip) = .unknown ∧ tag (run S0 mkV allow .patch oA setVip) = .guard := by
+  refine ⟨by decide, ?_, by decide, by decide⟩
+  intro g hg; cases g <;> simp_all [oA, oB, rec3]
+
+end Z0laws.MaskWrite

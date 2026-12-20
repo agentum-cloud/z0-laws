@@ -1,0 +1,13 @@
+#!/bin/sh
+# Every push checks every law. A failing proof never reaches the remote.
+set -e
+# A push from a linked worktree exports GIT_DIR/GIT_WORK_TREE; unset them so this hook checks this repository.
+unset GIT_DIR GIT_WORK_TREE
+cd "$(git rev-parse --show-toplevel)"
+lake build
+if grep -rn --include=*.lean -E '\bsorry\b|\badmit\b|\baxiom\b|native_decide' Z0laws Z0laws.lean; then
+  echo "pre-push: sorry, admit, axiom or native_decide found" >&2
+  exit 1
+fi
+bin/check-axioms Z0laws
+bin/check-kernel origin/main Z0laws
