@@ -1600,4 +1600,176 @@ theorem delete_names_no_row_refused :
       credCheck 31 600 60 d1 fs p (.pkDelete 99) = false := by
   decide
 
+/-! ## The options insert at READ COMMITTED
+
+The authentication options (`POST {Prefix}/login/passkey/options`, anonymous) insert ONE challenge row by one blind
+statement, `INSERT … VALUES`, that reads no table. Its one read is the UNIQUE index on `digest`, which PostgreSQL checks
+against the latest committed rows at every isolation (a concurrent insert of the same digest waits for it, then fails
+with 23505): the `opts` event's refusal of a present id. At READ COMMITTED the insert takes no part in SSI. The anomaly
+that admits: a SERIALIZABLE transaction that read `passkey_challenge` before the insert committed, and commits after
+it, has an rw-antidependency to the insert that PostgreSQL does not track, so it may decide as if the row were absent
+and still commit after it. The table's readers are the ceremonies (`reg`, `assert`: the spend by digest, purpose,
+binding and session), which name one challenge, and the prune (`expires_at <= now()`).
+- `opts_commutes`: the insert of a challenge commutes with every event that does not name it (a ceremony naming
+  another challenge, a DELETE, a mark), and that event accepts and consumes what it does without the row.
+  `opts_commutes_run`: the insert moves past any run of such events. So a reader that missed the row decided what it
+  decides with it, and a run with the insert committed before its readers equals the serial run with the insert after
+  them: `challenge_once`, `challenge_bound` and every other law over `prun` hold of it.
+- `prune_skips_fresh`: a prune at an instant before the row's `expires_at` keeps it and prunes the rest as without it.
+Controls: `named_before_commit_differs` (a ceremony naming the row before the insert commits: the orders differ, so
+the digest must be unknown until then), `slow_insert_pruned` (a prune at or past the row's `expires_at`), and
+`dup_digest_serves_twice` (two rows of one digest with no UNIQUE index: one challenge serves two ceremonies; with it,
+one). The single use and the binding are the spend's, which stays in the ceremony's SERIALIZABLE transaction, as
+one `DELETE … RETURNING` of one row.
+
+What the Go must make true:
+- the options insert is ONE statement, `INSERT INTO passkey_challenge … VALUES`, run at READ COMMITTED in a transaction
+  begun explicitly so, reading no table; the UNIQUE index `passkey_challenge_digest_key` stays, and a 23505 is a
+  fault answered 503, never a second row; the digest is of 32 random bytes made by the request and sent only in its
+  answer, after the commit;
+- no SERIALIZABLE transaction reads `passkey_challenge` but by its digest (the spends) or by the prune's
+  `expires_at <= now()`. Fence test: the statements of the module that name the table are exactly the two inserts,
+  the two spends and the prune;
+- the row's `expires_at` is `now() + passkeyTTL` with `passkeyTTL > 0`, and the insert's transaction is that one
+  statement, so a prune whose snapshot missed the row runs before its `expires_at`;
+- the pending login a second step's challenge names is read again live by the second step's transaction
+  (`secondStep`), so a challenge bound to a pending login that ended between the options' pool read and the insert
+  serves nothing. Test: the options under `ReadCommitted`: two requests make two rows, the same response twice is
+  refused the second time, a concurrent pair of assertions on one challenge gives one login. -/
+
+/-- The events that do not read the challenge `k`: a ceremony naming another challenge, a DELETE, a mark. -/
+def missesCh (k : ℕ) : PEv → Bool
+  | .reg _ _ r | .assert _ r => r.ch != k
+  | .delete _ _ | .cut _ _ | .cutS _ _ => true
+  | .opts _ => false
+
+/-- A challenge row added at the end. -/
+def addCh (c : Ch) (s : PSt) : PSt := { s with chs := s.chs ++ [c] }
+
+theorem chOk_addCh {s : PSt} {c : Ch} {p : Purpose} {b : ℕ} {σ : Option ℕ} {r : Resp} {t : ℕ} (h : c.id ≠ r.ch) :
+    chOk (addCh c s) p b σ r t = chOk s p b σ r t := by
+  simp [chOk, addCh, List.any_append, h]
+
+theorem consume_addCh {s : PSt} {c : Ch} {b : ℕ} {σ : Option ℕ} {r : Resp} (h : c.id ≠ r.ch) :
+    consume (addCh c s) b σ r = consume s b σ r ++ [c] := by
+  simp [consume, addCh, h]
+
+theorem regOk_addCh {rp : RP} {s : PSt} {c : Ch} {a : ℕ} {p : Pr} {r : Resp} {t : ℕ} (h : c.id ≠ r.ch) :
+    regOk rp (addCh c s) a p r t = regOk rp s a p r t := by
+  simp only [regOk, chOk_addCh h]
+  rfl
+
+theorem asOk_addCh {rp : RP} {s : PSt} {c : Ch} {b : ℕ} {r : Resp} {t : ℕ} (h : c.id ≠ r.ch) :
+    asOk rp (addCh c s) b r t = asOk rp s b r t := by
+  simp only [asOk, chOk_addCh h]
+  rfl
+
+/-- An event that does not name `c` writes the same with `c` added: `c` stays, untouched, at the end. -/
+theorem pact_addCh (rp : RP) (s : PSt) (t : ℕ) (c : Ch) (e : PEv) (he : missesCh c.id e = true) :
+    pact rp (addCh c s) t e = addCh c (pact rp s t e) ∧ accepted rp (addCh c s) t e = accepted rp s t e := by
+  cases e with
+  | opts c' => simp [missesCh] at he
+  | reg a p r =>
+    have h : c.id ≠ r.ch := fun h' => by simp [missesCh, h'] at he
+    simp only [pact, accepted, regOk_addCh h, consume_addCh h]
+    split_ifs <;> simp [addCh]
+  | assert b r =>
+    have h : c.id ≠ r.ch := fun h' => by simp [missesCh, h'] at he
+    simp only [pact, accepted, asOk_addCh h, consume_addCh h]
+    split <;> simp [addCh]
+  | delete p k =>
+    simp only [pact, accepted]
+    have : delOk rp (addCh c s) p k t = delOk rp s p k t := rfl
+    rw [this]
+    split_ifs <;> simp [addCh]
+  | cut a m => simp [pact, accepted, addCh]
+  | cutS a m => simp [pact, accepted, addCh]
+
+theorem pact_ids (rp : RP) (s : PSt) (t : ℕ) (e : PEv) (he : ∀ c, e ≠ .opts c) :
+    (pact rp s t e).chs.map Ch.id = s.chs.map Ch.id := by
+  cases e with
+  | opts c => exact absurd rfl (he c)
+  | reg a p r => simp only [pact]; split_ifs <;> simp [consume_ids]
+  | assert b r => simp only [pact]; split <;> simp [consume_ids]
+  | delete p k => simp only [pact]; split_ifs <;> rfl
+  | cut a m => rfl
+  | cutS a m => rfl
+
+theorem pact_opts (rp : RP) (s : PSt) (t : ℕ) (c : Ch) :
+    pact rp s t (.opts c) = if s.chs.any (·.id == c.id) then s else addCh { c with used := false } s := rfl
+
+/-- **opts_commutes**. The insert of challenge `c` and an event `e` that does not name it commute, and `e` accepts the
+same challenge with or without the row. The right side is the READ COMMITTED outcome of an `e` that began before the
+insert committed and commits after it: `e` decided and wrote on the state without the row, and the row is there; the
+left side is the serial order of the two commits. -/
+theorem opts_commutes (rp : RP) (s : PSt) (t t' : ℕ) (c : Ch) (e : PEv) (he : missesCh c.id e = true) :
+    pact rp (pact rp s t (.opts c)) t' e = pact rp (pact rp s t' e) t (.opts c) ∧
+      accepted rp (pact rp s t (.opts c)) t' e = accepted rp s t' e := by
+  have hne : ∀ c', e ≠ .opts c' := by rintro c' rfl; simp [missesCh] at he
+  have hids := pact_ids rp s t' e hne
+  have hany : (pact rp s t' e).chs.any (·.id == c.id) = s.chs.any (·.id == c.id) := by
+    have h1 : ∀ l : List Ch, l.any (·.id == c.id) = (l.map Ch.id).any (· == c.id) := fun l => by
+      rw [List.any_map]; rfl
+    rw [h1, h1, hids]
+  rw [pact_opts, pact_opts, hany]
+  by_cases hc : s.chs.any (·.id == c.id) = true
+  · simp [hc]
+  · simp only [hc, Bool.false_eq_true, ↓reduceIte]
+    exact pact_addCh rp s t' { c with used := false } e he
+
+/-- **opts_commutes_run**. The insert moves past any run of events that do not name its challenge. -/
+theorem opts_commutes_run (rp : RP) (t : ℕ) (c : Ch) :
+    ∀ (es : List (ℕ × PEv)) (s : PSt), (∀ te ∈ es, missesCh c.id te.2 = true) →
+      prun rp (pact rp s t (.opts c)) es = pact rp (prun rp s es) t (.opts c) ∧
+        accs rp (pact rp s t (.opts c)) es = accs rp s es
+  | [], s, _ => ⟨rfl, rfl⟩
+  | te :: es, s, h => by
+    obtain ⟨h1, h2⟩ := opts_commutes rp s t te.1 c te.2 (h te (by simp))
+    obtain ⟨ih1, ih2⟩ := opts_commutes_run rp t c es (pact rp s te.1 te.2) (fun x hx => h x (by simp [hx]))
+    refine ⟨?_, ?_⟩
+    · simp only [prun, List.foldl_cons] at ih1 ⊢
+      rw [h1]
+      exact ih1
+    · simp only [accs]
+      rw [h2, h1, ih2]
+
+/-- The prune at `t`: `DELETE FROM passkey_challenge WHERE expires_at <= now()`. -/
+def pruneCh (t : ℕ) (s : PSt) : PSt := { s with chs := s.chs.filter (fun c => decide (t < c.exp)) }
+
+/-- **prune_skips_fresh**. A prune at an instant before the row's `expires_at` keeps it and prunes the rest as
+without it. -/
+theorem prune_skips_fresh (t : ℕ) (c : Ch) (s : PSt) (h : t < c.exp) : pruneCh t (addCh c s) = addCh c (pruneCh t s) := by
+  simp [pruneCh, addCh, List.filter_append, h]
+
+/-- Control (freshness): the ceremony of attempt 3 names challenge 11. Run after its insert it is accepted; run
+before it, refused: the orders differ, so the digest must be unknown until the insert commits. -/
+theorem named_before_commit_differs :
+    let s := prun rp0 p0 regEvs
+    let c : Ch := ⟨11, .auth, 3, 50, false, none⟩
+    let e : PEv := .assert 3
+      { ch := 11, typ := .auth, origin := 1, hash := 9, cid := 5, key := 77, be := true, bs := true, handle := some 1 }
+    accepted rp0 (pact rp0 s 3 (.opts c)) 4 e = some 11 ∧ accepted rp0 s 4 e = none := by
+  decide
+
+/-- Control (a prune at or past the row's `expires_at`, an insert slower than its life): the prune removes the row
+when it runs after the insert, and leaves it when it runs before. -/
+theorem slow_insert_pruned :
+    let c : Ch := ⟨11, .auth, 3, 50, false, none⟩
+    (pruneCh 50 (addCh c p0)).chs = [] ∧ (addCh c (pruneCh 50 p0)).chs = [c] := by
+  decide
+
+/-- Control (no UNIQUE index on `digest`): two inserts of challenge 11 with no check (`addCh`), bound to attempts 3
+and 4; each attempt's assertion consumes its own row, so the one challenge serves two accepted ceremonies
+(`challenge_once` fails). With the index (the `opts` event), the second insert is refused and the second assertion is
+too. -/
+theorem dup_digest_serves_twice :
+    let s := prun rp0 p0 regEvs
+    let r : Resp :=
+      { ch := 11, typ := .auth, origin := 1, hash := 9, cid := 5, key := 77, be := true, bs := true, handle := some 1 }
+    accs rp0 (addCh ⟨11, .auth, 4, 50, false, none⟩ (addCh ⟨11, .auth, 3, 50, false, none⟩ s))
+        [(4, .assert 3 r), (5, .assert 4 r)] = [11, 11] ∧
+      accs rp0 s [(3, .opts ⟨11, .auth, 3, 50, false, none⟩), (3, .opts ⟨11, .auth, 4, 50, false, none⟩),
+        (4, .assert 3 r), (5, .assert 4 r)] = [11] := by
+  decide
+
 end Z0laws.Passkey

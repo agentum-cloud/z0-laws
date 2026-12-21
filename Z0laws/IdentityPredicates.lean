@@ -119,7 +119,7 @@ Findings (state where today's code differs from the one function).
 
 The rule: an administrator who lowers `browser_idle` expects it to apply at once, also to a session
 not used since: the idle term reads the setting in the checking transaction (`stored_idle_breaks` is the refused form).
-The refresh row keeps its idle limit in `expires_at`, as today (not this rule's subject). The comparison is strict,
+A refresh row's limits are read at its rotation in the same form (`RefreshLimits`), its `expires_at` their upper bound. The comparison is strict,
 `now < used + idle`, as today's `coalesce(used_at, created_at) > now() - idle`. The current setting
 decides both ways, a raise applies to sessions the hourly prune has not yet removed (`idle_raise_revives`).
 

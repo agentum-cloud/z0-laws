@@ -62,6 +62,9 @@ Laws:
   both `w` after its end and its own `expires_at` have passed, a used refresh row is kept until its `expires_at`, for
   every `w`, so every reuse the law above detects is still detected after any erase. Control
   `early_erase_misses_reuse` (a pass that ignores `expires_at` erases the used row: the theft goes unseen).
+  `erase_one_clock`: with the pass's instant read once from the database's clock, the law's `te ≤ t` holds for every
+  presentation after the pass began; `eraseDue_mono` (an earlier instant erases less). Control
+  `skewed_pass_misses_reuse` (a pass instant from Go's clock ahead of the database's).
 * `no_escalation`: in every reachable store, every token's scopes are within what a LOGIN of its actor may carry
   (`c.grant`) and its audiences within the server's; it does not say "within the minter's": that is the one-step law
   `mint_bounded` (the minted key: kind key, the minter's actor, scopes and
@@ -102,10 +105,11 @@ What the Go must satisfy (each a hypothesis or a statement of the model, and a t
   settings are (`erase_window_keeps_reuse`). No check between `erase_after@token` and `identity.token.idle_ttl` or
   `absolute_ttl` is needed. Keep `erase_after@token` ≤ `erase_after@session` (`Reference.Mono`). Test:
   `TestAPrivateRowIsKeptUntilItsExpiresAt`, and identity's `TestAUsedRefreshTokenRevokesItsFamilyAfterItsEraseWindow`.
-  The law's `hte` (the pass at `te` before the presentation at `t`) puts both instants on one clock: the pass compares
-  `expires_at` with the app's `time.Now()` and the refresh with PostgreSQL's `now()`, so an app clock ahead of the
-  database's by `k` can erase a used row up to `k` before its expiry as the refresh sees it (a residual of clock
-  skew, not modelled);
+  The law's `hte` (the pass at `te` before the presentation at `t`) puts both instants on one clock: the pass reads
+  `te` ONCE, from the database (`SELECT now()` at its start), and every seed read and `due` check of the pass
+  compares `deleted_at` and `expires_at` with it, never with Go's `time.Now()` or `z0.At` (`erase_one_clock`;
+  `skewed_pass_misses_reuse` is the clock ahead). Test: a used refresh row whose `expires_at` is a few seconds ahead,
+  the pass run with Go's clock set ahead of it: the row stays, and its replay revokes the family;
 - [ ] a new family (login, mint) is fresh: a UUID v4 never used before (`nextFam`);
 - [ ] EACH of refresh, mint, revoke, reset and change is ONE SERIALIZABLE transaction that includes the READ of the
   presented token (retried on 40001 and 40P01): `run` is the serial order only then. A mint that read the minter's
@@ -1416,6 +1420,63 @@ theorem early_erase_misses_reuse :
     (verify id (eraseRows (eraseDueIgnoringExpiry 1 6) d2) 7 tA2 7).isSome = true ∧
     eraseRows (eraseDue 1 6) d2 = d2 ∧
     verify id (step c0 id (eraseRows (eraseDue 1 6) d2) 7 (.refresh tR ['x'] ['y'])).1 7 tA2 7 = none := by
+  decide
+
+/-! ### One clock for the retention pass
+
+The pass reads its instant `te` ONCE, from the database (`SELECT now()` at its start), and every seed list and `due`
+check of the pass compares with that one value. A token row's `expires_at` and its end (`deleted_at`) are written by
+the database's `now()`, and a presentation compares with its own `now()`; the database's clock is one clock that
+never steps back over the commit order (`clk`, monotone). So every presentation that commits after the pass began has
+`te ≤ t`, and `erase_window_keeps_reuse` applies to it with no assumption on clock skew (`erase_one_clock`).
+`eraseDue_mono`: an earlier instant erases a subset of what a later one would, so one instant per pass (rather than one
+per chunk) only keeps more, and a seed the pass's read picked is still due in its erase. Control
+`skewed_pass_misses_reuse`: a pass instant from Go's clock (`time.Now()`, or `z0.At`, which is Go's clock) ahead of
+the database's erases a used row whose `expires_at` the database has not reached; its replay revokes nothing. -/
+
+theorem eraseDue_mono {w te te' : Time} (h : te ≤ te') {z : Row} (hz : eraseDue w te z = true) :
+    eraseDue w te' z = true := by
+  unfold eraseDue at hz ⊢
+  cases hr : z.revoked with
+  | none => simp [hr] at hz
+  | some d =>
+    cases he : z.expires with
+    | none =>
+      simp [hr, he] at hz ⊢
+      exact Nat.le_trans hz h
+    | some e =>
+      simp [hr, he] at hz ⊢
+      exact ⟨Nat.le_trans hz.1 h, Nat.le_trans hz.2 h⟩
+
+/-- **erase_one_clock**. `erase_window_keeps_reuse` with its `hte` discharged by the choice: the pass's instant is the
+database's clock read once at the pass's start (position `p` of the commit order), and a presentation at position
+`q ≥ p` reads `clk q`. It is that law's instance; its content is that the choice leaves no condition on the instants,
+and `skewed_pass_misses_reuse` shows the other clock breaking it. -/
+theorem erase_one_clock {c : Conf} {H : Token → Digest} {s : St} {clk : Nat → Time} (hclk : ∀ a b, a ≤ b → clk a ≤ clk b) {p q : Nat}
+    (hpq : p ≤ q) {u w : Time} {tok ba br : Token} {r : Row} (hex : r.expires.isSome = true)
+    (hk : kindOf tok = some .refresh) (hl : lookup s (H tok) = some r) (ha : unexpired (clk q) r.expires = true)
+    (hrk : r.kind = .refresh) (hu : r.used = some u) :
+    lookup (eraseRows (eraseDue w (clk p)) s) (H tok) = some r ∧
+    step c H (eraseRows (eraseDue w (clk p)) s) (clk q) (.refresh tok ba br) =
+      (revokeFams (eraseRows (eraseDue w (clk p)) s) [r.family] (clk q), false) ∧
+    (u + c.grace < clk q → step c H (eraseRows (eraseDue w (clk p)) s) (clk q) (.refreshConf tok ba br) =
+      (revokeFams (eraseRows (eraseDue w (clk p)) s) [r.family] (clk q), false)) :=
+  erase_window_keeps_reuse hex (hclk p q hpq) hk hl ha hrk hu
+
+/-- A family whose refresh rows live 10: Alice logs in at 0 (`tR` expires at 10), her client rotates at 5. -/
+def cS : Conf := { c0 with refreshTTL := 10 }
+def e1 : St := (step cS id st0 0 (.login alice [1] [7] ['a'] ['b'])).1
+def e2 : St := (step cS id e1 5 (.refresh tR ['c'] ['d'])).1
+
+/-- Control (`skewed_pass_misses_reuse`): the window `erase_after@token` is 1. A pass at the database's 8 keeps the
+used row `tR` (its `expires_at` 10 not reached), and the thief's replay at 9 revokes the family. A pass whose instant
+comes from a clock 3 ahead (11) erases it: the replay at the database's 9 finds nothing, revokes nothing, and the
+thief's successor `tA2` stays live. -/
+theorem skewed_pass_misses_reuse :
+    eraseRows (eraseDue 1 8) e2 = e2 ∧
+    verify id (step cS id (eraseRows (eraseDue 1 8) e2) 9 (.refresh tR ['x'] ['y'])).1 9 tA2 7 = none ∧
+    step cS id (eraseRows (eraseDue 1 11) e2) 9 (.refresh tR ['x'] ['y']) = (eraseRows (eraseDue 1 11) e2, false) ∧
+    (verify id (eraseRows (eraseDue 1 11) e2) 9 tA2 7).isSome = true := by
   decide
 
 /-- The cost of no grace, accepted by the owner for a public client: "a public client that retries a refresh whose
