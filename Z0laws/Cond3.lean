@@ -12,8 +12,8 @@ by position), arithmetic, or an aggregate over the rows of a resource whose `whe
 
 A table declares ordered named inputs; input `i` is an expression over the record, the context and the inputs before it
 (a later one cannot be computed). Its rows read the inputs and the context. A value is computed, empty (NULL), or
-cannot be computed (`evE : Option (Option ℚ)`, outer `none`): an aggregate other than `count` that meets a NULL or no
-row cannot be computed; `count` of nothing is 0; arithmetic carries the failure, NULL in gives NULL out, a division by
+cannot be computed (`evE : Option (Option ℚ)`, outer `none`): an aggregate other than `count` that meets a NULL cannot
+be computed; `count` and `sum` of no row are 0; `min`, `max`, `mean`, `median` of no row cannot be computed; arithmetic carries the failure, NULL in gives NULL out, a division by
 zero cannot be computed (a NULL divisor gives NULL), a division is truncated at 12 places. A comparison with an empty value or one that cannot be
 computed is NULL; `eq null` (`isNull`) is TRUE on an empty value and NULL on one that cannot be computed.
 
@@ -27,12 +27,21 @@ absent actor it is NULL (`Intersects.viaFact`; eval.go) (`viaIn`, `viaNotIn`; la
 `via_in_spec`, `via_sql_agrees`, the section at the end).
 
 Laws: `compile_faithful` (with `compileE_faithful`, `okS_faithful`: all three values, every tree, inputs inlined as
-subqueries), `fold_sound`, `fold_closed`; `agg_meets_null`, `count_empty`; `first_spec`, `unknown_before_refuses`,
+subqueries), `fold_sound`, `fold_closed`; `agg_meets_null`, `count_empty`, `empty_sum_zero`; `first_spec`, `unknown_before_refuses`,
 `prio_spec`, `no_match_refuses_value`; `list_is_get` (for every table and value `v`, the SQL of "the result is v" keeps
 exactly the records the judge gives `v`); for permission tables, as corollaries, `decide_spec`, `no_match_refuses`,
-`deny_wins`, `unknown_refuses`, `unknown_allow_inert`. Controls: `zero_sum_breaks`, `first_skip_breaks`,
+`deny_wins`, `unknown_refuses`, `unknown_allow_inert`. Controls: `empty_sum_sql_breaks`, `first_skip_breaks`,
 `two_valued_deny_breaks`, `int_div_breaks`, `round_div_breaks`, `skip_null_breaks`, `is_null_breaks`,
-`div_zero_breaks`. Witnesses: `refund_story`, `fee_story`, `null_story`.
+`div_zero_breaks`. Witnesses: `empty_sum_story`, `refund_story`, `fee_story`, `null_story`.
+
+The empty sum. SQL of `sum(f)`: `CASE WHEN <no row errs> THEN CASE WHEN count(*) = count(f) THEN coalesce(sum(f), 0) END
+END`, its "it can be computed" `<no row errs> AND count(*) = count(f)` (`okNN`); `min`, `max`, `mean`, `median` keep the
+guard `count(*) = count(f) AND count(*) > 0` (`okAg`). A deny row `sum(x) gt L` over no matching record is FALSE
+(`empty_sum_zero`, its docstring gives the argument). Go must test, in the judge, in its SQL (get and list agree) and in
+the flow values that share the aggregate: the empty sum is 0 (`count_empty`, `empty_sum_zero`, `empty_sum_story`); a sum
+with a NULL member stays unknown (`agg_meets_null`, `skip_null_breaks`); `min`, `max`, `mean`, `median` of no row stay
+unknown (`count_empty`); a sum over a store where a row's `where` errs stays unknown (`where_unknown_refuses`); a
+record the caller cannot fully read is the read filter's, unchanged (not modeled here).
 
 Hoisted inputs: an input read twice or more is one `CROSS JOIN LATERAL (SELECT v, ok OFFSET 0)`;
 `lateral_agrees`, `lateral_faithful`, `lateral_list_is_get` (the judge never reads the lateral columns: `avoids_evC`);
@@ -86,7 +95,8 @@ Not modeled (checks at save, no law): rows hold no aggregate, the permission tab
 
 Assumed of PostgreSQL 18, checked by a Go test, not proved (they are the definitions of the `S*` semantics below):
 `NULL = ANY('{}')` is FALSE, `NULL <> ALL('{}')` is TRUE, numeric `+ - *` and `div` are exact, `div(y, x)` truncates
-toward zero, an aggregate over no row (or only NULL inputs) is NULL except `count`, `count(f)` counts non-NULL values,
+toward zero, an aggregate over no row (or only NULL inputs) is NULL except `count`, `coalesce(a, b)` is `a` when `a` is
+not NULL and `b` otherwise, `count(f)` counts non-NULL values,
 `x = ANY(ARRAY(q))` and `x <> ALL(ARRAY(q))` are `sAnyEq`, `sAllNe` over the rows of `q`, and so are `x IN (q)` and
 `x NOT IN (q)` when no row of `q` is NULL (`values` and `path` say `IS NOT NULL`; `null_row_breaks` stays the control;
 the `CASE WHEN ok` around them stays), a correlated subquery
@@ -170,12 +180,14 @@ def aggOf (g : Ag) (vs : List ℚ) : Option ℚ :=
   | .mean => some (divT vs.sum vs.length)
   | .median => median vs
 
-/-- An aggregate of the Go judge over the matched rows `rs`: `count` counts them; any other meets a NULL or no row and
-cannot be computed (`none`), FEEL and not SQL. -/
+/-- An aggregate of the Go judge over the matched rows `rs`: `count` counts them; `sum` of no row is 0, its identity;
+any other aggregate (`sum` included) that meets a NULL cannot be computed (`none`), and `min`, `max`, `mean`, `median`,
+which have no identity, cannot be computed over no row. -/
 def aggV {F : Type} (g : Ag) (f : F) (rs : List (F → Option ℚ)) : Option (Option ℚ) :=
   let vs := rs.filterMap (· f)
   match g with
   | .count => some (some rs.length)
+  | .sum => if vs.length = rs.length then some (some vs.sum) else none
   | g => if vs.length = rs.length ∧ 0 < rs.length then some (aggOf g vs) else none
 
 /-- Arithmetic of the Go judge: a failure on either side fails, a division by zero cannot be computed. -/
@@ -368,6 +380,8 @@ inductive SEx (F R : Type) where
   /-- PostgreSQL numeric `/`, rounded half away from zero at scale 16 (used by a control only). -/
   | rdiv (a b : SEx F R)
   | nullif (a b : SEx F R)
+  /-- `coalesce(a, b)`: `a` when it is not NULL, else `b`. -/
+  | coalesce (a b : SEx F R)
   | agg (g : SAg) (r : R) (of : F) (w : SCond F R)
   /-- `CASE WHEN g THEN e END`. -/
   | caseE (g : SCond F R) (e : SEx F R)
@@ -451,6 +465,9 @@ def sqlE (db : DB F R) (o r : Rec F) : SEx F R → Option ℚ
   | .pdiv a b => sBin (fun x y => (tz (x / y) : ℚ)) (sqlE db o r a) (sqlE db o r b)
   | .rdiv a b => sBin (fun x y => (round (x / y * 10 ^ 16) : ℚ) / 10 ^ 16) (sqlE db o r a) (sqlE db o r b)
   | .nullif a b => if sqlE db o r a = sqlE db o r b then none else sqlE db o r a
+  | .coalesce a b => match sqlE db o r a with
+    | some x => some x
+    | none => sqlE db o r b
   | .agg g res f w => sAggV g f (((db res).filter fun x => sql3 db o x w = some true).map Rec.v)
   | .caseE g e => if sql3 db o r g = some true then sqlE db o r e else none
 def sql3 (db : DB F R) (o r : Rec F) : SCond F R → Option Bool
@@ -519,7 +536,11 @@ def isT (c : SCond F R) : SCond F R := .isFalse (.caseC c (.or []))
 def rowsOk (r : R) (f : F) (c : SCond F R) : SCond F R :=
   .cmp .eq (.agg .count r f (.and [.isFalse (isT c), .isFalse (.isFalse c)])) (.lit 0)
 
-/-- "An aggregate other than `count` can be computed": `count(*) = count(f) AND count(*) > 0`. -/
+/-- "No matched row has `f` NULL": `count(*) = count(f)`; the guard of `sum`. -/
+def okNN (r : R) (f : F) (w : SCond F R) : SCond F R :=
+  .cmp .eq (.agg .count r f w) (.agg .countOf r f w)
+
+/-- "`min`, `max`, `mean`, `median` can be computed": `count(*) = count(f) AND count(*) > 0`. -/
 def okAg (r : R) (f : F) (w : SCond F R) : SCond F R :=
   .and [.cmp .eq (.agg .count r f w) (.agg .countOf r f w), .cmp .lt (.lit 0) (.agg .count r f w)]
 
@@ -538,7 +559,7 @@ def compileE (dv : SEx F R → SEx F R → SEx F R) (senv : SEnv F R) : Ex F R �
   | .ar .div a b => dv (compileE dv senv a) (compileE dv senv b)
   | .ag .count r f w => .caseE (rowsOk r f (compileWith dv senv w)) (.agg .count r f (compileWith dv senv w))
   | .ag .sum r f w => .caseE (rowsOk r f (compileWith dv senv w))
-      (.caseE (okAg r f (compileWith dv senv w)) (.agg .sum r f (compileWith dv senv w)))
+      (.caseE (okNN r f (compileWith dv senv w)) (.coalesce (.agg .sum r f (compileWith dv senv w)) (.lit 0)))
   | .ag .min r f w => .caseE (rowsOk r f (compileWith dv senv w))
       (.caseE (okAg r f (compileWith dv senv w)) (.agg .min r f (compileWith dv senv w)))
   | .ag .max r f w => .caseE (rowsOk r f (compileWith dv senv w))
@@ -553,6 +574,7 @@ def okS (dv : SEx F R → SEx F R → SEx F R) (senv : SEnv F R) : Ex F R → SC
       .or [.isNull (compileE dv senv b), .isFalse (.cmp .eq (compileE dv senv b) (.lit 0))]]
   | .ar _ a b => .and [okS dv senv a, okS dv senv b]
   | .ag .count r f w => rowsOk r f (compileWith dv senv w)
+  | .ag .sum r f w => .and [rowsOk r f (compileWith dv senv w), okNN r f (compileWith dv senv w)]
   | .ag _ r f w => .and [rowsOk r f (compileWith dv senv w), okAg r f (compileWith dv senv w)]
   | _ => .and []
 def compileWith (dv : SEx F R → SEx F R → SEx F R) (senv : SEnv F R) : Cond F R → SCond F R
@@ -763,6 +785,22 @@ lemma okAg_sem (db : DB F R) (o r : Rec F) (res : R) (f : F) (w : SCond F R) :
   by_cases h1 : (rs.filterMap (· f)).length = rs.length <;> by_cases h2 : 0 < rs.length <;>
     simp [sAnd, h1, h2, eq_comm (a := (rs.length : ℚ))]
 
+lemma okNN_sem (db : DB F R) (o r : Rec F) (res : R) (f : F) (w : SCond F R) :
+    sql3 db o r (okNN res f w) = some (decide
+      (((((db res).filter fun x => sql3 db o x w = some true).map Rec.v).filterMap (· f)).length =
+        (((db res).filter fun x => sql3 db o x w = some true).map Rec.v).length)) := by
+  simp only [okNN, sql3, sqlE, sAggV, cmpV, Cmp.test]
+  generalize ((db res).filter fun x => sql3 db o x w = some true).map Rec.v = rs
+  by_cases h1 : (rs.filterMap (· f)).length = rs.length <;> simp [h1, eq_comm (a := (rs.length : ℚ))]
+
+/-- The SQL of `sum`, `coalesce(sum(f), 0)`, is the sum of the non-NULL values, 0 when there is none. -/
+lemma coalesce_sum (db : DB F R) (o r : Rec F) (res : R) (f : F) (w : SCond F R) :
+    sqlE db o r (.coalesce (.agg .sum res f w) (.lit 0)) =
+      some ((((db res).filter fun x => sql3 db o x w = some true).map Rec.v).filterMap (· f)).sum := by
+  simp only [sqlE, sAggV]
+  generalize ((((db res).filter fun x => sql3 db o x w = some true).map Rec.v).filterMap (· f)) = vs
+  by_cases h : vs = [] <;> simp [h]
+
 /-- **agg_meets_null.** An aggregate other than `count` over matched rows one of which is NULL cannot be computed. -/
 theorem agg_meets_null (g : Ag) (hg : g ≠ .count) (f : F) (rs : List (F → Option ℚ)) (x : F → Option ℚ)
     (hx : x ∈ rs) (hn : x f = none) : aggV g f rs = none := by
@@ -770,9 +808,34 @@ theorem agg_meets_null (g : Ag) (hg : g ≠ .count) (f : F) (rs : List (F → Op
     List.length_filterMap_lt_length_iff_exists.2 ⟨x, hx, hn⟩
   cases g <;> simp_all [aggV]
 
-/-- **count_empty.** `count` of no row is 0; every other aggregate of no row cannot be computed. -/
-theorem count_empty (g : Ag) (f : F) : aggV g f [] = if g = .count then some (some 0) else none := by
+/-- **count_empty.** Over no row, `count` is 0 and `sum` is 0, the identity of `+`; `min`, `max`, `mean` and `median`
+have no identity and cannot be computed. -/
+theorem count_empty (g : Ag) (f : F) :
+    aggV g f [] = if g = .count ∨ g = .sum then some (some 0) else none := by
   cases g <;> simp [aggV]
+
+/-- **empty_sum_zero.** A `sum` whose `where` is FALSE on every row of the store (no row errs, none matches) is 0, and
+a row `L < sum` (`sum gt L`) with `L ≥ 0` is FALSE.
+
+Why this is safe for a deny row `sum(x) gt L` (`L ≥ 0`): over no matching record it now reads FALSE, not unknown, so it
+no longer refuses. No record matches, so the sum is truly 0: reading it as unknown refused a request that no data could
+deny. A set the judge cannot fully decide is not "no record": a row whose `where` errs makes every aggregate, `sum`
+included, unknown (`where_unknown_refuses`), and a NULL member makes it unknown (`agg_meets_null`); records the caller
+cannot read are the read filter's concern, outside this model and unchanged. -/
+theorem empty_sum_zero (env : Env) (db : DB F R) (o r : Rec F) (res : R) (f : F) (w : Cond F R)
+    (hf : ∀ x ∈ db res, evC env db o x w = some false) :
+    evE env db o r (.ag .sum res f w) = some (some 0) ∧
+      ∀ L : ℚ, 0 ≤ L → evC env db o r (.cmp .lt (.lit L) (.ag .sum res f w)) = some false := by
+  have hall : ((db res).all fun x => (evC env db o x w).isSome) = true := by
+    simp only [List.all_eq_true]; intro x hx; simp [hf x hx]
+  have hnil : ((db res).filter fun x => evC env db o x w = some true) = [] := by
+    rw [List.filter_eq_nil_iff]; intro x hx; simp [hf x hx]
+  have h0 : evE env db o r (.ag .sum res f w) = some (some 0) := by
+    rw [evE, if_pos hall, hnil]
+    simp [aggV]
+  refine ⟨h0, fun L hL => ?_⟩
+  rw [evC, h0]
+  simp [evE, cmpV, Cmp.test, not_lt.2 hL]
 
 /-! ## Law 1: the compile is faithful, all three values -/
 
@@ -809,6 +872,11 @@ theorem compileE_faithful (db : DB F R) (o : Rec F) (env : Env) (senv : SEnv F R
       · cases g <;> simp [compileE, sqlE, evE, hrd, hc]
       cases g
       · simp [compileE, sqlE, evE, sAggV, aggV, hw, hrd, hc]
+      · simp only [compileE, evE, aggV, hc, ite_true]
+        rw [sqlE, hrd, hc, if_pos rfl, sqlE, okNN_sem, coalesce_sum]
+        simp only [hw]
+        generalize ((db res).filter fun x => evC env db o x w = some true).map Rec.v = rs
+        by_cases h : (rs.filterMap (· f)).length = rs.length <;> simp [h]
       all_goals
         simp only [compileE, sqlE, evE, okAg_sem, hw, aggV, divS_sem, hrd, hc, ite_true]
         generalize ((db res).filter fun x => evC env db o x w = some true).map Rec.v = rs
@@ -839,6 +907,12 @@ theorem okS_faithful (db : DB F R) (o : Rec F) (env : Env) (senv : SEnv F R) (hA
       have hrd := rowsOk_sem db o r res f _ _ hw
       cases g
       · cases hc : (db res).all fun x => (evC env db o x w).isSome <;> simp [okS, evE, aggV, hrd, hc]
+      · simp only [okS, evE, aggV]
+        rw [sql_and2 _ _ _ _ _ _ _ hrd (okNN_sem _ _ _ _ _ _)]
+        simp only [hw]
+        cases (db res).all fun x => (evC env db o x w).isSome <;> simp only [Bool.false_and, Bool.true_and, ite_true, ite_false, Bool.false_eq_true]
+        · rfl
+        · split_ifs <;> simp_all
       all_goals
         simp only [okS, evE, aggV]
         rw [sql_and2 _ _ _ _ _ _ _ hrd (okAg_sem _ _ _ _ _ _)]
@@ -1669,12 +1743,23 @@ def withinLimit : Cond Unit Unit := .cmp .le (.inp 0) (.lit 5000)
 /-- `no-agent-over-10k`: `$input.0 > 10000`. -/
 def overTenK : Cond Unit Unit := .cmp .lt (.lit 10000) (.inp 0)
 
-/-- **zero_sum_breaks.** An order with no line: the sum cannot be computed, so `within-limit` is NULL and the list drops
-the order; a judge that reads the empty sum as 0 judges `5000 >= 0` and admits it. Get and list would disagree. -/
-theorem zero_sum_breaks :
-    sql3 noLines po po (compile (sIns [sumLines] []) withinLimit) = none ∧
-      (sqlRows (tableIs (perm [sumLines] [(true, withinLimit)]) allow) noLines [po]).length = 0 ∧
-      admits (perm [] [(true, .cmp .le (.lit 0) (.lit 5000))]) noLines po := by
+/-- **empty_sum_story.** An order with no line: the sum is 0, so `within-limit` (`5000 >= 0`) is TRUE, admitted and
+listed; the deny row `no-agent-over-10k` (`sum > 10000`) is FALSE, in the judge and in SQL. -/
+theorem empty_sum_story :
+    admits (perm [sumLines] [(true, withinLimit)]) noLines po ∧
+      (sqlRows (tableIs (perm [sumLines] [(true, withinLimit)]) allow) noLines [po]).length = 1 ∧
+      evC (envOf [sumLines] noLines po) noLines po po overTenK = some false ∧
+      sql3 noLines po po (compile (sIns [sumLines] []) overTenK) = some false := by
+  decide +kernel
+
+/-- **empty_sum_sql_breaks.** An order with no line: the judge says `within-limit` is TRUE. SQL's plain `sum`, without
+`coalesce`, is NULL over no row, and so is `coalesce(sum, 0)` under the guard `count(*) > 0` of `min` and `max`: either
+compile makes the row NULL and drops from the list an order the get admits. -/
+theorem empty_sum_sql_breaks :
+    evC (envOf [sumLines] noLines po) noLines po po withinLimit = some true ∧
+      sql3 noLines po po (.cmp .le (.caseE (okNN () () (.and [])) (.agg .sum () () (.and []))) (.lit 5000)) = none ∧
+      sql3 noLines po po
+        (.cmp .le (.caseE (okAg () () (.and [])) (.coalesce (.agg .sum () () (.and [])) (.lit 0))) (.lit 5000)) = none := by
   decide +kernel
 
 /-- A judge that skips an unknown row: it reads NULL as FALSE. -/
@@ -1686,12 +1771,16 @@ theorem first_skip_breaks :
       firstD (F := Unit) none (skipU [(none, some 1, []), (some true, some 2, [])]) = some (2, []) := by
   decide +kernel
 
-/-- **two_valued_deny_breaks.** PRIORITY: an agent approves an order with no line, `no-agent-over-10k` is NULL. The
-table gives no result (refused) and the list drops the order; a judge that skips the NULL deny row admits. -/
+/-- Two lines: 5 and one with no amount. -/
+def nullLines : DB Unit Unit := fun _ => [⟨fun _ => some 5, fun _ => none⟩, ⟨fun _ => none, fun _ => none⟩]
+
+/-- **two_valued_deny_breaks.** PRIORITY: an agent approves an order with a line that has no amount, so the sum and
+`no-agent-over-10k` are NULL. The table gives no result (refused) and the list drops the order; a judge that skips the
+NULL deny row admits. -/
 theorem two_valued_deny_breaks :
-    (judge (perm [sumLines] [(true, .all []), (false, overTenK)]) noLines po).map Prod.fst = none ∧
-      (sqlRows (tableIs (perm [sumLines] [(true, .all []), (false, overTenK)]) allow) noLines [po]).length = 0 ∧
-      (prioD [deny, allow] (some deny) (skipU (evRows (envOf [sumLines] noLines po) noLines po
+    (judge (perm [sumLines] [(true, .all []), (false, overTenK)]) nullLines po).map Prod.fst = none ∧
+      (sqlRows (tableIs (perm [sumLines] [(true, .all []), (false, overTenK)]) allow) nullLines [po]).length = 0 ∧
+      (prioD [deny, allow] (some deny) (skipU (evRows (envOf [sumLines] nullLines po) nullLines po
         (perm [sumLines] [(true, .all []), (false, overTenK)]).rows))).map Prod.fst = some allow := by
   decide +kernel
 
@@ -1723,9 +1812,6 @@ theorem div_zero_breaks :
       (sqlRows (tableIs (perm [] [(true, divZeroNull)]) allow) noLines [po]).length = 0 ∧
       sql3 noLines po po (.caseC (.and [.and [], .and []]) (.isNull (divS (.lit 1) (.lit 0)))) = some true := by
   decide +kernel
-
-/-- Two lines: 5 and one with no amount. -/
-def nullLines : DB Unit Unit := fun _ => [⟨fun _ => some 5, fun _ => none⟩, ⟨fun _ => none, fun _ => none⟩]
 
 /-- **skip_null_breaks.** A line with no amount: the sum meets a NULL and cannot be computed, `within-limit` is NULL,
 refused and not listed; SQL's plain `sum`, which skips the NULL, says `5 <= 5000` and would list it. -/

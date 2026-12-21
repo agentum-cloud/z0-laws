@@ -26,8 +26,8 @@ Laws.
   Cond3's laws of FIRST (`first_spec`, `unknown_before_refuses`, `no_match_refuses_value`) are the one-output instance.
 
 Witnesses: `tax_story` (`gross` the computed input `sum(amount)` over the lines, a read of a record: 8000 and 12000
-give `(gross - 10000) * 0.2 + 1500` = 3500; 5000 gives the second row's 0; no line: the sum cannot be computed, the
-first `when` is NULL, no result), `per_head_story` (two outputs: 300 over 3 heads gives `[100, 300]`; over 0 heads the
+give `(gross - 10000) * 0.2 + 1500` = 3500; 5000 gives the second row's 0; no line: the sum is 0, the second row's 0;
+a line with no amount: the sum cannot be computed, the first `when` is NULL, no result), `per_head_story` (two outputs: 300 over 3 heads gives `[100, 300]`; over 0 heads the
 division cannot be computed, no result).
 D4: witness `null_output_refuses` (`300 - discount` over an empty `discount` gives no result, not the
 default `[5]`), control `null_as_zero_breaks` (a judge reading an empty output as 0 answers `[0]`).
@@ -254,12 +254,13 @@ def tax : MTable Unit Unit :=
               [.ar .add (.ar .mul (.ar .sub (.inp 0) (.lit 10000)) (.lit (1 / 5))) (.lit 1500)]⟩,
              ⟨.all [], [.lit 0]⟩] }
 
-/-- **tax_story.** 8000 and 12000: 3500, from the term; 5000: the second row's 0; no line: the sum cannot be computed,
-row 1 is NULL, no result. -/
+/-- **tax_story.** 8000 and 12000: 3500, from the term; 5000: the second row's 0; no line: the sum is 0, the second
+row's 0; a line with no amount: the sum cannot be computed, row 1 is NULL, no result. -/
 theorem tax_story :
     judgeM tax (fun _ => [line 8000, line 12000]) anchor = some [3500] ∧
       judgeM tax (fun _ => [line 5000]) anchor = some [0] ∧
-      judgeM tax (fun _ => []) anchor = none := by
+      judgeM tax (fun _ => []) anchor = some [0] ∧
+      judgeM tax (fun _ => [line 8000, ⟨fun _ => none, fun _ => none⟩]) anchor = none := by
   decide +kernel
 
 /-- Two outputs, per head and gross; inputs `gross` (300) and `heads`, the caller's (literals). Row 1 `true` gives
