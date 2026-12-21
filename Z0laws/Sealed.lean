@@ -177,15 +177,16 @@ What the Go must satisfy (the test list):
    rest. The code mark is not the request's `Handler`: under `As(p)` the rows still see `p` and no `$request.handler`.
    No public function removes the mark. (c) Every point where z0 hands a context (or a `Tx`) to code marks it with the
    owner of that code, set again at the point even when the context derives from another owner's:
-   - a Hook of a resource: the resource's owner (the app's resource: no mark; a plugin's: the plugin's; core's: core's);
+   - a Hook of a resource: the resource's owner (the app's resource: no mark; a plugin's: the plugin's; core's: core's,
+     which only core's own approval code carries, the one code that opens core's sealed `approval_request.secrets`);
    - a plugin's handler's Match and Func, its `Start`, `Prune`, `Routes`, `Pages`, `Session.Verify`, `Storage`
      (`Put`, `Open`, `Delete`) and `OwnerResolve` (whose `Tx` is its handler's): that plugin's;
    - core's own handlers (the flow driver, which acts through `As` from the Func of `z0_flow`; the retention pass; the
-     outbox runner's own work): core's mark, which opens the sealed values of core's resources alone, never the app's
-     nor any plugin's. A Secret never steers a flow: a flow step's read of a record answers it without its sealed
-     fields, as any foreign code's raw read does;
-   - the verifier given to `WithAuth`: core's mark (a verifier that needs its owner's sealed values acts as that
-     owner's handler, `AsHandler`);
+     outbox runner's own work) and the verifier given to `WithAuth`: a mark that owns no resource (`codeOf` is
+     `some v` with `v` in no `decl`), so their raw reads open no sealed value, the app's, a plugin's or core's
+     (`foreign_code_blind`). A Secret never steers a flow: a flow step's read of a record answers it without its sealed
+     fields. A verifier that needs its owner's sealed values acts as that owner's handler (`AsHandler`). Core's own
+     checks (the approval check, the rewrap) read through the store (Go-must 4) and need no mark;
    - a context the app's own code holds (its `main`, its Hooks, a request's context in its own handlers): none.
    Tests, each with `Tx.Get` of a record with a Secret, answered with it when the code owns the resource and without it
    otherwise: a plugin's route, `Start`, `Prune`, Match, Func, `Session.Verify`, `Storage.Open` and `OwnerResolve`
@@ -193,7 +194,8 @@ What the Go must satisfy (the test list):
    (with); a Hook nested in another owner's Do, both ways: the app's `Do(As(p))` writes a plugin's resource whose Hook
    runs `Do(ctx, As(p))` on an app resource (without), and a plugin's `Do(As(p))` writes an app resource whose Hook
    does the same (with); a flow step reading an app resource with a Secret (without), and a run whose condition names
-   it never sees its value; the `WithAuth` verifier's `Do(ctx, As(p))` on an app resource (without); the app's own
+   it never sees its value; a flow step's read of an approval request and the `WithAuth` verifier's `Do(ctx, As(p))`
+   of one answer without `secrets`; the `WithAuth` verifier's `Do(ctx, As(p))` on an app resource (without); the app's own
    `Do(ctx, As(p))` (with); `$request.handler` of the plugin's `As(p)` write is empty; a start with two plugins that
    list one resource (with and without a Secret) is refused naming both.
 

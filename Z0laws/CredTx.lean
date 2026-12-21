@@ -106,10 +106,10 @@ What the Go must satisfy (each a hypothesis or a statement of the model; the Go 
 - [ ] the issue, the change, the reset and `end_credentials` are SERIALIZABLE (retried on 40001/40P01), so the
   committed ones are a serial order (`prun`): the issue reads the password row the change writes, and the change's
   ends read by predicate the token rows the issue inserts, so two that overlap cannot both commit unserialized.
-- [ ] the lock on the user's row (`FOR NO KEY UPDATE`), taken first by the verify of a code (`otpVerify`'s `lockSQL`)
-  and by `lockUser` (the factor writes, the account's changes, an invitation's accept), is not in the model, and no
-  law here needs it: every law holds for every serial order of committed SERIALIZABLE transactions, wherever the lock
-  and the snapshot fall. PostgreSQL takes a SERIALIZABLE transaction's snapshot at its first query or data-modifying
+- [ ] the lock on the user's row (`FOR NO KEY UPDATE`), taken first by the verify of a code (`otpVerify`'s `lockSQL`),
+  by `lockUser` (the factor writes) and, the same lock with their own SQL, by the account's changes and an
+  invitation's accept, is not in the model, and no law here needs it: every law holds for every serial order of
+  committed SERIALIZABLE transactions, wherever the lock and the snapshot fall. PostgreSQL takes a SERIALIZABLE transaction's snapshot at its first query or data-modifying
   statement (a `SET LOCAL` or a `LOCK TABLE` takes none), before that statement waits for a row lock, so no row lock
   can precede the snapshot, whichever statement comes first: a waiter whose locked row the holder updated gets 40001
   when the holder commits and runs again with a new snapshot (one 40001 per such holder in a queue of them); one whose
