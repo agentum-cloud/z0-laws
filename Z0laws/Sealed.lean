@@ -54,7 +54,7 @@ Laws.
   not open. A Do's code (`codeOf`) is, under `As(p)`, the code that holds the context the Do starts from, and under a
   handler's authority that handler's. `one_owner`: with the start's check `OneOwner` (no two different plugins list one
   resource), the code of one owner opens `r` iff it is `r`'s owner: ownership is a function. `hook_opens_own`: a Hook
-  of `s` opens `r` iff `s` and `r` have one owner. `as_principal_never_opens`: a Do of `As(p)` opens `r` iff the code
+  of `s` opens `r` iff `s` and `r` have one owner. `as_code_decides`: a Do of `As(p)` opens `r` iff the code
   it runs in owns `r`, whatever `p`. `foreign_code_blind`: what code that does not own `r` reads of a record of `r` does
   not depend on its sealed values. `plugin_as_app_principal_refused`: a plugin's code acting through `As(p)`, for any
   `p`, the app's owner included, opens no sealed value of the app's own resource.
@@ -82,7 +82,7 @@ Controls (each a counterexample for a weakened design):
   control and Go-must 2).
 * `cleared_as_leaks`: `As` that clears the code mark of its context (`codeOfCleared`) makes a plugin's Do of `As(p)`
   the app's code, which reads the app's sealed value; the check holds there, so the clearing alone leaks
-  (`as_principal_never_opens` is close to the definition of `codeOf`: its weight is this control and Go-must 13);
+  (`as_code_decides` is close to the definition of `codeOf`: its weight is this control and Go-must 13);
 * `sealed_only_check_hook_mixes`: a check on the resources with a sealed field alone passes one with none that two
   plugins list; then both plugins' code opens it, and its Hook opens the sealed values of each plugin's own resources:
   one piece of code opens the Secrets of two owners.
@@ -167,19 +167,35 @@ What the Go must satisfy (the test list):
 12. Identity: `signing_keys.private_enc` is a Secret field, so sealed by core; `signing.go`'s seal, open and gcm and
    kek.go's signing branch go; `identity.mfa` keeps kek.go's branch until P1b, which declares it a Secret field and
    deletes kek.go.
-13. One owner per resource, and the code decides (`one_owner`, `hook_opens_own`, `as_principal_never_opens`,
+13. One owner per resource, and the code decides (`one_owner`, `hook_opens_own`, `as_code_decides`,
    `foreign_code_blind`, `plugin_as_app_principal_refused`; controls `cleared_as_leaks`, `sealed_only_check_hook_mixes`).
    (a) The start refuses (exit 2) a resource that two different plugins list in their `Schemas`, naming the resource and
    both plugins, whether or not it has a Secret field; plugins are compared by name, so one plugin that lists a type
-   twice is one owner. (b) A Do's code is the code mark of the context it starts from under `As(p)`, and the handler's
-   under `AsHandler(h)` and `AsHandlerFor(h, p)`: `As` keeps the code mark and clears the rest. The code mark is not the
-   request's `Handler`: under `As(p)` the rows still see `p` and no `$request.handler`. Every context z0 hands a plugin's
-   code carries that plugin's code mark (its Hooks, its handler's Match and Func, its `Start` and `Prune`, its
-   `Routes` and `Pages`), and no public function removes it; a context the app's own code holds carries none. Tests: a
-   plugin's route, `Start` and Match each call `Do(ctx, As(p))` with `p` the app's owner, and `Tx.Get` of an app
-   resource with a Secret answers the record without it; the app's own `Do(ctx, As(p))` gets it; the plugin's
-   `Do(ctx, As(p))` on its own resource gets it; `$request.handler` of the plugin's `As(p)` write is empty; a start
-   with two plugins that list one resource (with and without a Secret) is refused naming both.
+   twice is one owner. The doc of `Plugin.Schemas` says that a plugin lists its own types only (one that depends on
+   another plugin's type does not list it). (b) A Do's code is the code mark of the context it starts from under
+   `As(p)`, and the handler's under `AsHandler(h)` and `AsHandlerFor(h, p)`: `As` keeps the code mark and clears the
+   rest. The code mark is not the request's `Handler`: under `As(p)` the rows still see `p` and no `$request.handler`.
+   No public function removes the mark. (c) Every point where z0 hands a context (or a `Tx`) to code marks it with the
+   owner of that code, set again at the point even when the context derives from another owner's:
+   - a Hook of a resource: the resource's owner (the app's resource: no mark; a plugin's: the plugin's; core's: core's);
+   - a plugin's handler's Match and Func, its `Start`, `Prune`, `Routes`, `Pages`, `Session.Verify`, `Storage`
+     (`Put`, `Open`, `Delete`) and `OwnerResolve` (whose `Tx` is its handler's): that plugin's;
+   - core's own handlers (the flow driver, which acts through `As` from the Func of `z0_flow`; the retention pass; the
+     outbox runner's own work): core's mark, which opens the sealed values of core's resources alone, never the app's
+     nor any plugin's. A Secret never steers a flow: a flow step's read of a record answers it without its sealed
+     fields, as any foreign code's raw read does;
+   - the verifier given to `WithAuth`: core's mark (a verifier that needs its owner's sealed values acts as that
+     owner's handler, `AsHandler`);
+   - a context the app's own code holds (its `main`, its Hooks, a request's context in its own handlers): none.
+   Tests, each with `Tx.Get` of a record with a Secret, answered with it when the code owns the resource and without it
+   otherwise: a plugin's route, `Start`, `Prune`, Match, Func, `Session.Verify`, `Storage.Open` and `OwnerResolve`
+   each run `Do(ctx, As(p))` with `p` the app's owner on an app resource (without), and on the plugin's own resource
+   (with); a Hook nested in another owner's Do, both ways: the app's `Do(As(p))` writes a plugin's resource whose Hook
+   runs `Do(ctx, As(p))` on an app resource (without), and a plugin's `Do(As(p))` writes an app resource whose Hook
+   does the same (with); a flow step reading an app resource with a Secret (without), and a run whose condition names
+   it never sees its value; the `WithAuth` verifier's `Do(ctx, As(p))` on an app resource (without); the app's own
+   `Do(ctx, As(p))` (with); `$request.handler` of the plugin's `As(p)` write is empty; a start with two plugins that
+   list one resource (with and without a Secret) is refused naming both.
 
 Not modelled: the batches and their retries (each batch's reads and writes are events of the schedule; a retried batch
 re-reads); two rewraps at once (one `mem`: the later conditional write is a no-op, and `step_rw_sEq` holds for any
@@ -190,8 +206,11 @@ value to its address and keeps it confidential, it does not promise freshness; o
 old-key seal no longer opens); the length of a ciphertext (it tells the plain text's length: the cut keeps it from
 every answer, a dump reader sees it); the bound on seals per key with random nonces (2^32, NIST SP 800-38D); nullable
 Secret fields (a NULL column holds no seal and is not opened); in the owners' part, where the code mark comes from
-(`src` is an input: z0 puts it on every context it hands a plugin's code, Go-must 13) and a handler's handle given to
-another plugin's code (`ModuleWrite.module_mark_unforgeable`: only the code that holds the handle acts as it).
+(`src` is an input: z0 puts it on every context it hands out, Go-must 13) and a handler's handle given to another
+plugin's code (`ModuleWrite.module_mark_unforgeable`: only the code that holds the handle acts as it). The residual:
+plugin code that builds a fresh context of its own (`context.Background()` and an app's context it keeps from
+elsewhere) carries no mark, and z0 takes it for the app's code. The mark keeps a plugin from opening the app's Secrets
+by mistake; it is no boundary against hostile code linked into the binary, which holds the pool and the KEK anyway.
 -/
 
 namespace Z0laws.Sealed
@@ -1076,9 +1095,10 @@ def rawRead (decl : R → List P) (sealed : R → F → Bool) (c : Option P) (r 
     F → Option Nat :=
   if opensBy decl c.toList r then rec else unopened sealed r rec
 
-/-- **as_principal_never_opens.** With the check, a Do of `As(p)` opens the sealed values of `r` iff the code it runs
-in owns `r`, whatever the principal `p`: the owner of the code decides, never the principal it acts as. -/
-theorem as_principal_never_opens {decl : R → List P} (h : OneOwner decl) (src : Option P) (p : Prin) (r : R) :
+/-- **as_code_decides.** With the check, a Do of `As(p)` opens the sealed values of `r` iff the code it runs
+in owns `r`, whatever the principal `p`: the owner of the code decides, never the principal it acts as. "Whatever `p`"
+holds by the definition of `codeOf`; the weight is `cleared_as_leaks`. -/
+theorem as_code_decides {decl : R → List P} (h : OneOwner decl) (src : Option P) (p : Prin) (r : R) :
     opensBy decl (codeOf src (.as p)).toList r = true ↔ src = owner decl r :=
   one_owner h r src
 
