@@ -32,16 +32,20 @@ subqueries), `fold_sound`, `fold_closed`; `agg_meets_null`, `count_empty`, `empt
 exactly the records the judge gives `v`); for permission tables, as corollaries, `decide_spec`, `no_match_refuses`,
 `deny_wins`, `unknown_refuses`, `unknown_allow_inert`. Controls: `empty_sum_sql_breaks`, `first_skip_breaks`,
 `two_valued_deny_breaks`, `int_div_breaks`, `round_div_breaks`, `skip_null_breaks`, `is_null_breaks`,
-`div_zero_breaks`. Witnesses: `empty_sum_story`, `refund_story`, `fee_story`, `null_story`.
+`div_zero_breaks`. Witnesses: `empty_sum_story`, `other_lines_story`, `refund_story`, `fee_story`, `null_story`.
 
 The empty sum. SQL of `sum(f)`: `CASE WHEN <no row errs> THEN CASE WHEN count(*) = count(f) THEN coalesce(sum(f), 0) END
 END`, its "it can be computed" `<no row errs> AND count(*) = count(f)` (`okNN`); `min`, `max`, `mean`, `median` keep the
-guard `count(*) = count(f) AND count(*) > 0` (`okAg`). A deny row `sum(x) gt L` over no matching record is FALSE
-(`empty_sum_zero`, its docstring gives the argument). Go must test, in the judge, in its SQL (get and list agree) and in
-the flow values that share the aggregate: the empty sum is 0 (`count_empty`, `empty_sum_zero`, `empty_sum_story`); a sum
-with a NULL member stays unknown (`agg_meets_null`, `skip_null_breaks`); `min`, `max`, `mean`, `median` of no row stay
-unknown (`count_empty`); a sum over a store where a row's `where` errs stays unknown (`where_unknown_refuses`); a
-record the caller cannot fully read is the read filter's, unchanged (not modeled here).
+guard `count(*) = count(f) AND count(*) > 0` (`okAg`). A deny row `sum(x) gt L` with `L ≥ 0` over no matching record is
+FALSE (`empty_sum_zero`, its docstring gives the argument). Assumed of z0, not proved: an aggregate of the judge reads
+every live record of its resource, whatever the caller may read (the model's `db res` is the whole store); only then
+does "no row matched" mean "no record exists". A flow value holds no aggregate (`FlowSteps.flowE`), so no flow law moves.
+Go must test, in the judge and in its SQL (get and list agree): the empty sum is 0 over an empty table and over a table
+holding only other records' rows, each `where` FALSE (`count_empty`, `empty_sum_zero`, `empty_sum_story`,
+`other_lines_story`); a sum with a NULL member stays unknown (`agg_meets_null`, `skip_null_breaks`); `min`, `max`,
+`mean`, `median` of no row stay unknown (`count_empty`); a sum over a store where a row's `where` errs (is NULL) stays
+unknown (`where_unknown_refuses`, `other_lines_story`); the aggregate reads records the caller cannot read (the
+assumption above).
 
 Hoisted inputs: an input read twice or more is one `CROSS JOIN LATERAL (SELECT v, ok OFFSET 0)`;
 `lateral_agrees`, `lateral_faithful`, `lateral_list_is_get` (the judge never reads the lateral columns: `avoids_evC`);
@@ -820,8 +824,9 @@ a row `L < sum` (`sum gt L`) with `L ≥ 0` is FALSE.
 Why this is safe for a deny row `sum(x) gt L` (`L ≥ 0`): over no matching record it now reads FALSE, not unknown, so it
 no longer refuses. No record matches, so the sum is truly 0: reading it as unknown refused a request that no data could
 deny. A set the judge cannot fully decide is not "no record": a row whose `where` errs makes every aggregate, `sum`
-included, unknown (`where_unknown_refuses`), and a NULL member makes it unknown (`agg_meets_null`); records the caller
-cannot read are the read filter's concern, outside this model and unchanged. -/
+included, unknown (`where_unknown_refuses`), and a NULL member makes it unknown (`agg_meets_null`). The argument
+assumes that the judge's aggregate reads every live record of the resource, never through the caller's read filter
+(`db res` is the whole store): an aggregate over only the readable records would turn "I cannot see any" into 0. -/
 theorem empty_sum_zero (env : Env) (db : DB F R) (o r : Rec F) (res : R) (f : F) (w : Cond F R)
     (hf : ∀ x ∈ db res, evC env db o x w = some false) :
     evE env db o r (.ag .sum res f w) = some (some 0) ∧
@@ -1750,6 +1755,25 @@ theorem empty_sum_story :
       (sqlRows (tableIs (perm [sumLines] [(true, withinLimit)]) allow) noLines [po]).length = 1 ∧
       evC (envOf [sumLines] noLines po) noLines po po overTenK = some false ∧
       sql3 noLines po po (compile (sIns [sumLines] []) overTenK) = some false := by
+  decide +kernel
+
+/-- A store holding one line of another order: order 2 (the model's one field is the line's order here). -/
+def otherLines : DB Unit Unit := fun _ => [⟨fun _ => some 2, fun _ => none⟩]
+/-- A store holding one line whose order is NULL. -/
+def nullOrder : DB Unit Unit := fun _ => [⟨fun _ => none, fun _ => none⟩]
+/-- Input 0: the sum over the lines of the record decided, `where line.order = $record.id`. -/
+def sumMine : Ex Unit Unit := .ag .sum () () (.cmp .eq (.col ()) (.outer ()))
+
+/-- **other_lines_story.** Order 1, the store holds only a line of order 2: no line matches, the sum is 0;
+`within-limit` is admitted and listed, `no-agent-over-10k` is FALSE in SQL, and PRIORITY `[allow, deny over-10k]`
+admits. A line whose order is NULL makes the `where` NULL: the sum cannot be computed, refused and not listed. -/
+theorem other_lines_story :
+    admits (perm [sumMine] [(true, withinLimit)]) otherLines po ∧
+      (sqlRows (tableIs (perm [sumMine] [(true, withinLimit)]) allow) otherLines [po]).length = 1 ∧
+      sql3 otherLines po po (compile (sIns [sumMine] []) overTenK) = some false ∧
+      admits (perm [sumMine] [(true, .all []), (false, overTenK)]) otherLines po ∧
+      ¬ admits (perm [sumMine] [(true, withinLimit)]) nullOrder po ∧
+      (sqlRows (tableIs (perm [sumMine] [(true, withinLimit)]) allow) nullOrder [po]).length = 0 := by
   decide +kernel
 
 /-- **empty_sum_sql_breaks.** An order with no line: the judge says `within-limit` is TRUE. SQL's plain `sum`, without
