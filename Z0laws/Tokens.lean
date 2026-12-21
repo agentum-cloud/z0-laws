@@ -63,7 +63,7 @@ Laws:
   every `w`, so every reuse the law above detects is still detected after any erase. Control
   `early_erase_misses_reuse` (a pass that ignores `expires_at` erases the used row: the theft goes unseen).
   `erase_one_clock`: with the pass's instant read once from the database's clock, the law's `te ≤ t` holds for every
-  presentation after the pass began; `eraseDue_mono` (an earlier instant erases less). Control
+  presentation whose transaction STARTS after the pass's `SELECT now()`; `eraseDue_mono` (an earlier instant erases less). Control
   `skewed_pass_misses_reuse` (a pass instant from Go's clock ahead of the database's).
 * `no_escalation`: in every reachable store, every token's scopes are within what a LOGIN of its actor may carry
   (`c.grant`) and its audiences within the server's; it does not say "within the minter's": that is the one-step law
@@ -108,7 +108,11 @@ What the Go must satisfy (each a hypothesis or a statement of the model, and a t
   The law's `hte` (the pass at `te` before the presentation at `t`) puts both instants on one clock: the pass reads
   `te` ONCE, from the database (`SELECT now()` at its start), and every seed read and `due` check of the pass
   compares `deleted_at` and `expires_at` with it, never with Go's `time.Now()` or `z0.At` (`erase_one_clock`;
-  `skewed_pass_misses_reuse` is the clock ahead). Test: a used refresh row whose `expires_at` is a few seconds ahead,
+  `skewed_pass_misses_reuse` is the clock ahead). `now()` is the instant a transaction STARTS, so the law covers every
+  presentation that starts after the pass's `SELECT now()`. Two residuals: a presentation that began before it and
+  takes its snapshot after the erase committed (the gap between its BEGIN and its first statement, one round trip in
+  z0's helper) can miss a row whose `expires_at` lies between its own `now()` and `te`; and the server's wall clock
+  stepped back (NTP). Test: a used refresh row whose `expires_at` is a few seconds ahead,
   the pass run with Go's clock set ahead of it: the row stays, and its replay revokes the family;
 - [ ] a new family (login, mint) is fresh: a UUID v4 never used before (`nextFam`);
 - [ ] EACH of refresh, mint, revoke, reset and change is ONE SERIALIZABLE transaction that includes the READ of the
@@ -1426,9 +1430,11 @@ theorem early_erase_misses_reuse :
 
 The pass reads its instant `te` ONCE, from the database (`SELECT now()` at its start), and every seed list and `due`
 check of the pass compares with that one value. A token row's `expires_at` and its end (`deleted_at`) are written by
-the database's `now()`, and a presentation compares with its own `now()`; the database's clock is one clock that
-never steps back over the commit order (`clk`, monotone). So every presentation that commits after the pass began has
-`te ≤ t`, and `erase_window_keeps_reuse` applies to it with no assumption on clock skew (`erase_one_clock`).
+the database's `now()`, and a presentation compares with its own `now()`, the instant its transaction started; the
+database's clock is one clock that never steps back over the order in which transactions start (`clk`, monotone). So
+every presentation that STARTS after the pass's `SELECT now()` has `te ≤ t`, and `erase_window_keeps_reuse` applies to
+it with no assumption on clock skew (`erase_one_clock`). Residuals (Go list): a presentation begun before and
+snapshotted after the erase, and the wall clock stepped back.
 `eraseDue_mono`: an earlier instant erases a subset of what a later one would, so one instant per pass (rather than one
 per chunk) only keeps more, and a seed the pass's read picked is still due in its erase. Control
 `skewed_pass_misses_reuse`: a pass instant from Go's clock (`time.Now()`, or `z0.At`, which is Go's clock) ahead of
@@ -1449,8 +1455,8 @@ theorem eraseDue_mono {w te te' : Time} (h : te ≤ te') {z : Row} (hz : eraseDu
       exact ⟨Nat.le_trans hz.1 h, Nat.le_trans hz.2 h⟩
 
 /-- **erase_one_clock**. `erase_window_keeps_reuse` with its `hte` discharged by the choice: the pass's instant is the
-database's clock read once at the pass's start (position `p` of the commit order), and a presentation at position
-`q ≥ p` reads `clk q`. It is that law's instance; its content is that the choice leaves no condition on the instants,
+database's clock read once at the pass's start (position `p` in the order transactions start), and a presentation
+that starts at position `q ≥ p` reads `clk q`. It is that law's instance; its content is that the choice leaves no condition on the instants,
 and `skewed_pass_misses_reuse` shows the other clock breaking it. -/
 theorem erase_one_clock {c : Conf} {H : Token → Digest} {s : St} {clk : Nat → Time} (hclk : ∀ a b, a ≤ b → clk a ≤ clk b) {p q : Nat}
     (hpq : p ≤ q) {u w : Time} {tok ba br : Token} {r : Row} (hex : r.expires.isSome = true)

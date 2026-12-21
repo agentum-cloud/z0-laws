@@ -1611,10 +1611,14 @@ it, has an rw-antidependency to the insert that PostgreSQL does not track, so it
 and still commit after it. The table's readers are the ceremonies (`reg`, `assert`: the spend by digest, purpose,
 binding and session), which name one challenge, and the prune (`expires_at <= now()`).
 - `opts_commutes`: the insert of a challenge commutes with every event that does not name it (a ceremony naming
-  another challenge, a DELETE, a mark), and that event accepts and consumes what it does without the row.
-  `opts_commutes_run`: the insert moves past any run of such events. So a reader that missed the row decided what it
-  decides with it, and a run with the insert committed before its readers equals the serial run with the insert after
-  them: `challenge_once`, `challenge_bound` and every other law over `prun` hold of it.
+  another challenge, the insert of another challenge, a DELETE, a mark), up to the order of the challenge rows
+  (`PEq`), and that event accepts and consumes what it does without the row. Every event reads the rows as a set
+  (`pact_perm`, `prun_peq`: `chOk` is an `any`, `consume` a `map`), and two inserts of distinct digests commute up to
+  that order (`opts_opts`). `opts_commutes_run`: the insert moves past any run of such events. `move_opts` (a flood):
+  in any run, moving an insert later past events that do not name its challenge, other inserts included, changes no
+  accepted challenge. So every interleaving of options inserts with the ceremonies is a serial run with the same
+  answers, and `challenge_once`, `challenge_bound` and every other law over `prun` hold of it. Witness
+  `flood_witness`. The registration's insert (SERIALIZABLE) is an `opts` too, so it commutes the same way.
 - `prune_skips_fresh`: a prune at an instant before the row's `expires_at` keeps it and prunes the rest as without it.
 Controls: `named_before_commit_differs` (a ceremony naming the row before the insert commits: the orders differ, so
 the digest must be unknown until then), `slow_insert_pruned` (a prune at or past the row's `expires_at`), and
@@ -1635,13 +1639,19 @@ What the Go must make true:
 - the pending login a second step's challenge names is read again live by the second step's transaction
   (`secondStep`), so a challenge bound to a pending login that ended between the options' pool read and the insert
   serves nothing. Test: the options under `ReadCommitted`: two requests make two rows, the same response twice is
-  refused the second time, a concurrent pair of assertions on one challenge gives one login. -/
+  refused the second time, a concurrent pair of assertions on one challenge gives one login.
 
-/-- The events that do not read the challenge `k`: a ceremony naming another challenge, a DELETE, a mark. -/
+What it does NOT say: the cost of the prune over a flooded table. The prune runs SERIALIZABLE today, and its
+predicate read takes page or relation SIREAD locks, so spends running beside it may fail with 40001 and be retried:
+availability, not correctness. Running the prune at READ COMMITTED is sound by `prune_skips_fresh` (one statement whose
+read decides no other write; a spend of an expired row is refused by its own `expires_at > now()`). -/
+
+/-- The events that do not read the challenge `k`: a ceremony naming another challenge, the insert of another
+challenge, a DELETE, a mark. -/
 def missesCh (k : ℕ) : PEv → Bool
   | .reg _ _ r | .assert _ r => r.ch != k
+  | .opts c => c.id != k
   | .delete _ _ | .cut _ _ | .cutS _ _ => true
-  | .opts _ => false
 
 /-- A challenge row added at the end. -/
 def addCh (c : Ch) (s : PSt) : PSt := { s with chs := s.chs ++ [c] }
@@ -1665,10 +1675,11 @@ theorem asOk_addCh {rp : RP} {s : PSt} {c : Ch} {b : ℕ} {r : Resp} {t : ℕ} (
   rfl
 
 /-- An event that does not name `c` writes the same with `c` added: `c` stays, untouched, at the end. -/
-theorem pact_addCh (rp : RP) (s : PSt) (t : ℕ) (c : Ch) (e : PEv) (he : missesCh c.id e = true) :
+theorem pact_addCh (rp : RP) (s : PSt) (t : ℕ) (c : Ch) (e : PEv) (he : missesCh c.id e = true)
+    (hne : ∀ c', e ≠ .opts c') :
     pact rp (addCh c s) t e = addCh c (pact rp s t e) ∧ accepted rp (addCh c s) t e = accepted rp s t e := by
   cases e with
-  | opts c' => simp [missesCh] at he
+  | opts c' => exact absurd rfl (hne c')
   | reg a p r =>
     have h : c.id ≠ r.ch := fun h' => by simp [missesCh, h'] at he
     simp only [pact, accepted, regOk_addCh h, consume_addCh h]
@@ -1698,14 +1709,11 @@ theorem pact_ids (rp : RP) (s : PSt) (t : ℕ) (e : PEv) (he : ∀ c, e ≠ .opt
 theorem pact_opts (rp : RP) (s : PSt) (t : ℕ) (c : Ch) :
     pact rp s t (.opts c) = if s.chs.any (·.id == c.id) then s else addCh { c with used := false } s := rfl
 
-/-- **opts_commutes**. The insert of challenge `c` and an event `e` that does not name it commute, and `e` accepts the
-same challenge with or without the row. The right side is the READ COMMITTED outcome of an `e` that began before the
-insert committed and commits after it: `e` decided and wrote on the state without the row, and the row is there; the
-left side is the serial order of the two commits. -/
-theorem opts_commutes (rp : RP) (s : PSt) (t t' : ℕ) (c : Ch) (e : PEv) (he : missesCh c.id e = true) :
+/-- The insert and a non-insert `e` that does not name its challenge: equal states either way. -/
+theorem opts_commutes_eq (rp : RP) (s : PSt) (t t' : ℕ) (c : Ch) (e : PEv) (he : missesCh c.id e = true)
+    (hne : ∀ c', e ≠ .opts c') :
     pact rp (pact rp s t (.opts c)) t' e = pact rp (pact rp s t' e) t (.opts c) ∧
       accepted rp (pact rp s t (.opts c)) t' e = accepted rp s t' e := by
-  have hne : ∀ c', e ≠ .opts c' := by rintro c' rfl; simp [missesCh] at he
   have hids := pact_ids rp s t' e hne
   have hany : (pact rp s t' e).chs.any (·.id == c.id) = s.chs.any (·.id == c.id) := by
     have h1 : ∀ l : List Ch, l.any (·.id == c.id) = (l.map Ch.id).any (· == c.id) := fun l => by
@@ -1715,23 +1723,177 @@ theorem opts_commutes (rp : RP) (s : PSt) (t t' : ℕ) (c : Ch) (e : PEv) (he : 
   by_cases hc : s.chs.any (·.id == c.id) = true
   · simp [hc]
   · simp only [hc, Bool.false_eq_true, ↓reduceIte]
-    exact pact_addCh rp s t' { c with used := false } e he
+    exact pact_addCh rp s t' { c with used := false } e he hne
 
-/-- **opts_commutes_run**. The insert moves past any run of events that do not name its challenge. -/
+/-! ### The order of the challenge rows: a flood of inserts -/
+
+/-- Two states equal but for the order of their challenge rows. -/
+def PEq (s s' : PSt) : Prop :=
+  s.users = s'.users ∧ s.chs.Perm s'.chs ∧ s.creds = s'.creds ∧ s.db = s'.db ∧ s.totp = s'.totp
+
+theorem PEq.refl (s : PSt) : PEq s s := ⟨rfl, List.Perm.refl _, rfl, rfl, rfl⟩
+
+theorem PEq.trans {a b c : PSt} (h1 : PEq a b) (h2 : PEq b c) : PEq a c :=
+  ⟨h1.1.trans h2.1, h1.2.1.trans h2.2.1, h1.2.2.1.trans h2.2.2.1, h1.2.2.2.1.trans h2.2.2.2.1,
+    h1.2.2.2.2.trans h2.2.2.2.2⟩
+
+theorem PEq.eq_with {s s' : PSt} (h : PEq s s') : s' = { s with chs := s'.chs } := by
+  obtain ⟨a, -, c, d, e⟩ := h
+  cases s; cases s'; simp_all
+
+theorem any_perm {l l' : List Ch} (h : l.Perm l') (p : Ch → Bool) : l.any p = l'.any p := by
+  rw [Bool.eq_iff_iff, List.any_eq_true, List.any_eq_true]
+  exact ⟨fun ⟨x, hx, hp⟩ => ⟨x, h.subset hx, hp⟩, fun ⟨x, hx, hp⟩ => ⟨x, h.symm.subset hx, hp⟩⟩
+
+theorem chOk_perm {s : PSt} {l : List Ch} (h : s.chs.Perm l) {p : Purpose} {b : ℕ} {σ : Option ℕ} {r : Resp}
+    {t : ℕ} : chOk { s with chs := l } p b σ r t = chOk s p b σ r t := (any_perm h _).symm
+
+theorem consume_perm {s : PSt} {l : List Ch} (h : s.chs.Perm l) (b : ℕ) (σ : Option ℕ) (r : Resp) :
+    (consume s b σ r).Perm (consume { s with chs := l } b σ r) := h.map _
+
+theorem regOk_perm {rp : RP} {s : PSt} {l : List Ch} (h : s.chs.Perm l) {a : ℕ} {p : Pr} {r : Resp} {t : ℕ} :
+    regOk rp { s with chs := l } a p r t = regOk rp s a p r t := by
+  simp only [regOk, chOk_perm h]
+  rfl
+
+theorem asOk_perm {rp : RP} {s : PSt} {l : List Ch} (h : s.chs.Perm l) {b : ℕ} {r : Resp} {t : ℕ} :
+    asOk rp { s with chs := l } b r t = asOk rp s b r t := by
+  simp only [asOk, chOk_perm h]
+  rfl
+
+/-- Every event reads the challenge rows as a set: on two states equal but for their order it writes two such states
+and accepts the same challenge. -/
+theorem pact_perm (rp : RP) (s : PSt) (l : List Ch) (h : s.chs.Perm l) (t : ℕ) (e : PEv) :
+    PEq (pact rp s t e) (pact rp { s with chs := l } t e) ∧
+      accepted rp s t e = accepted rp { s with chs := l } t e := by
+  cases e with
+  | opts c =>
+    refine ⟨?_, rfl⟩
+    rw [pact_opts, pact_opts]
+    dsimp only
+    rw [← any_perm h]
+    split_ifs
+    · exact ⟨rfl, h, rfl, rfl, rfl⟩
+    · exact ⟨rfl, h.append_right _, rfl, rfl, rfl⟩
+  | reg a p r =>
+    refine ⟨?_, by simp only [accepted, regOk_perm h]⟩
+    simp only [pact, regOk_perm h]
+    split_ifs <;> exact ⟨rfl, consume_perm h _ _ _, rfl, rfl, rfl⟩
+  | assert b r =>
+    refine ⟨?_, by simp only [accepted, asOk_perm h]⟩
+    simp only [pact, asOk_perm h]
+    split <;> exact ⟨rfl, consume_perm h _ _ _, rfl, rfl, rfl⟩
+  | delete p k =>
+    refine ⟨?_, rfl⟩
+    simp only [pact]
+    rw [show delOk rp { s with chs := l } p k t = delOk rp s p k t from rfl]
+    split_ifs <;> exact ⟨rfl, h, rfl, rfl, rfl⟩
+  | cut a m => exact ⟨⟨rfl, h, rfl, rfl, rfl⟩, rfl⟩
+  | cutS a m => exact ⟨⟨rfl, h, rfl, rfl, rfl⟩, rfl⟩
+
+theorem pact_peq (rp : RP) {s s' : PSt} (h : PEq s s') (t : ℕ) (e : PEv) :
+    PEq (pact rp s t e) (pact rp s' t e) ∧ accepted rp s t e = accepted rp s' t e := by
+  obtain ⟨l, rfl⟩ : ∃ l, s' = { s with chs := l } := ⟨_, h.eq_with⟩
+  exact pact_perm rp s l h.2.1 t e
+
+/-- **prun_peq**. A run reads the challenge rows as a set: from two states equal but for their order, it ends in two
+such states and accepts the same challenges. -/
+theorem prun_peq (rp : RP) : ∀ (es : List (ℕ × PEv)) {s s' : PSt}, PEq s s' →
+    PEq (prun rp s es) (prun rp s' es) ∧ accs rp s es = accs rp s' es
+  | [], _, _, h => ⟨h, rfl⟩
+  | te :: es, s, s', h => by
+    obtain ⟨h1, h2⟩ := pact_peq rp h te.1 te.2
+    obtain ⟨ih1, ih2⟩ := prun_peq rp es h1
+    exact ⟨ih1, by simp only [accs]; rw [h2, ih2]⟩
+
+/-- **opts_opts**. Two inserts of distinct challenges commute, up to the order of the rows. -/
+theorem opts_opts (rp : RP) (s : PSt) (t t' : ℕ) (c c' : Ch) (h : c.id ≠ c'.id) :
+    PEq (pact rp (pact rp s t (.opts c)) t' (.opts c')) (pact rp (pact rp s t' (.opts c')) t (.opts c)) := by
+  have hk : ∀ (x : Ch) (k : ℕ), x.id ≠ k → ∀ s : PSt, (addCh x s).chs.any (·.id == k) = s.chs.any (·.id == k) := by
+    intro x k hx s; simp [addCh, List.any_append, hx]
+  have h1 : ({ c with used := false } : Ch).id ≠ c'.id := h
+  have h2 : ({ c' with used := false } : Ch).id ≠ c.id := Ne.symm h
+  simp only [pact_opts]
+  by_cases ha : s.chs.any (·.id == c.id) = true <;> by_cases hb : s.chs.any (·.id == c'.id) = true <;>
+    simp only [ha, hb, hk _ _ h1, hk _ _ h2, ↓reduceIte, Bool.false_eq_true]
+  · exact PEq.refl _
+  · exact PEq.refl _
+  · exact PEq.refl _
+  · refine ⟨rfl, ?_, rfl, rfl, rfl⟩
+    simp only [addCh, List.append_assoc]
+    exact List.Perm.append_left _ List.perm_append_comm
+
+/-- **opts_commutes**. The insert of challenge `c` and an event `e` that does not name it (a reader of another
+challenge, the insert of another challenge, a DELETE, a mark) commute, up to the order of the challenge rows, and `e`
+accepts the same challenge with or without the row. The right side is the READ COMMITTED outcome of an `e` that began
+before the insert committed and commits after it: `e` decided and wrote on the state without the row, and the row is
+there; the left side is the serial order of the two commits. -/
+theorem opts_commutes (rp : RP) (s : PSt) (t t' : ℕ) (c : Ch) (e : PEv) (he : missesCh c.id e = true) :
+    PEq (pact rp (pact rp s t (.opts c)) t' e) (pact rp (pact rp s t' e) t (.opts c)) ∧
+      accepted rp (pact rp s t (.opts c)) t' e = accepted rp s t' e := by
+  by_cases ho : ∃ c', e = .opts c'
+  · obtain ⟨c', rfl⟩ := ho
+    have h : c.id ≠ c'.id := fun h' => by simp [missesCh, h'] at he
+    exact ⟨opts_opts rp s t t' c c' h, rfl⟩
+  · obtain ⟨h1, h2⟩ := opts_commutes_eq rp s t t' c e he (fun c' h' => ho ⟨c', h'⟩)
+    exact ⟨by rw [h1]; exact PEq.refl _, h2⟩
+
+/-- **opts_commutes_run**. The insert moves past any run of events that do not name its challenge, other inserts
+included, up to the order of the rows, and the run accepts the same challenges. -/
 theorem opts_commutes_run (rp : RP) (t : ℕ) (c : Ch) :
     ∀ (es : List (ℕ × PEv)) (s : PSt), (∀ te ∈ es, missesCh c.id te.2 = true) →
-      prun rp (pact rp s t (.opts c)) es = pact rp (prun rp s es) t (.opts c) ∧
+      PEq (prun rp (pact rp s t (.opts c)) es) (pact rp (prun rp s es) t (.opts c)) ∧
         accs rp (pact rp s t (.opts c)) es = accs rp s es
-  | [], s, _ => ⟨rfl, rfl⟩
+  | [], s, _ => ⟨PEq.refl _, rfl⟩
   | te :: es, s, h => by
     obtain ⟨h1, h2⟩ := opts_commutes rp s t te.1 c te.2 (h te (by simp))
     obtain ⟨ih1, ih2⟩ := opts_commutes_run rp t c es (pact rp s te.1 te.2) (fun x hx => h x (by simp [hx]))
-    refine ⟨?_, ?_⟩
-    · simp only [prun, List.foldl_cons] at ih1 ⊢
-      rw [h1]
-      exact ih1
-    · simp only [accs]
-      rw [h2, h1, ih2]
+    obtain ⟨p1, p2⟩ := prun_peq rp es h1
+    refine ⟨p1.trans ih1, ?_⟩
+    simp only [accs]
+    rw [h2, p2, ih2]
+
+theorem prun_append (rp : RP) (s : PSt) (a b : List (ℕ × PEv)) : prun rp s (a ++ b) = prun rp (prun rp s a) b := by
+  simp [prun, List.foldl_append]
+
+theorem accs_append (rp : RP) : ∀ (a b : List (ℕ × PEv)) (s : PSt),
+    accs rp s (a ++ b) = accs rp s a ++ accs rp (prun rp s a) b
+  | [], b, s => rfl
+  | te :: a, b, s => by
+    simp only [List.cons_append, accs, accs_append rp a b, List.append_assoc]
+    rfl
+
+/-- **move_opts** (a flood). In any run, an insert moved later past events that do not name its challenge (readers of
+other challenges and other inserts, of any number) leaves the run's accepted challenges as they were and its state
+equal up to the order of the rows. Moving each insert to its commit, every interleaving of options inserts with the
+ceremonies is a serial run with the same answers: `challenge_once` and `challenge_bound` hold of it. -/
+theorem move_opts (rp : RP) (s : PSt) (t : ℕ) (c : Ch) (es0 es1 es2 : List (ℕ × PEv))
+    (h : ∀ te ∈ es1, missesCh c.id te.2 = true) :
+    PEq (prun rp s (es0 ++ ((t, .opts c) :: es1) ++ es2)) (prun rp s (es0 ++ es1 ++ ((t, .opts c) :: es2))) ∧
+      accs rp s (es0 ++ ((t, .opts c) :: es1) ++ es2) = accs rp s (es0 ++ es1 ++ ((t, .opts c) :: es2)) := by
+  obtain ⟨m1, m2⟩ := opts_commutes_run rp t c es1 (prun rp s es0) h
+  obtain ⟨q1, q2⟩ := prun_peq rp es2 m1
+  have e1 : prun rp (prun rp s es0) ((t, .opts c) :: es1) = prun rp (pact rp (prun rp s es0) t (.opts c)) es1 := rfl
+  refine ⟨?_, ?_⟩
+  · rw [prun_append, prun_append, e1, prun_append, prun_append]
+    exact q1
+  · rw [accs_append, accs_append, accs_append, accs_append, prun_append, e1]
+    simp only [accs, accepted, Option.toList_none, List.nil_append, List.append_assoc]
+    rw [m2, q2, prun_append]
+
+/-- A flood (non-vacuity of `move_opts`): challenges 11 and 12 inserted by two options requests, the assertion of
+attempt 3 on 11. Committed in either order, before or after the assertion, the run accepts the same challenges
+(registration 10, then 11); the rows differ only in order, so states are equal up to `PEq`, not as lists. -/
+theorem flood_witness :
+    let r : Resp :=
+      { ch := 11, typ := .auth, origin := 1, hash := 9, cid := 5, key := 77, be := true, bs := true, handle := some 1 }
+    let o11 : ℕ × PEv := (3, .opts ⟨11, .auth, 3, 50, false, none⟩)
+    let o12 : ℕ × PEv := (3, .opts ⟨12, .auth, 4, 50, false, none⟩)
+    accs rp0 p0 (regEvs ++ [o11, o12, (4, .assert 3 r)]) = [10, 11] ∧
+      accs rp0 p0 (regEvs ++ [o12, o11, (4, .assert 3 r)]) = [10, 11] ∧
+      accs rp0 p0 (regEvs ++ [o11, (4, .assert 3 r), o12]) = [10, 11] ∧
+      (prun rp0 p0 (regEvs ++ [o11, o12])).chs ≠ (prun rp0 p0 (regEvs ++ [o12, o11])).chs := by
+  decide
 
 /-- The prune at `t`: `DELETE FROM passkey_challenge WHERE expires_at <= now()`. -/
 def pruneCh (t : ℕ) (s : PSt) : PSt := { s with chs := s.chs.filter (fun c => decide (t < c.exp)) }
