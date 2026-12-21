@@ -73,12 +73,15 @@ The world the Go must make true (P3's tests):
 - [ ] rotate is ONE transaction: the retire step queued through `z0.WriterFrom(ctx)` commits with the move or not at all;
   core judges that step by the rows as `retire` with `Outer` = the rotate (`runQueue`); the Hook refuses a `retire`
   with no rotate `Outer`;
-- [ ] create and `AddNextKey` set `not_before` = max (`t` + `jwks_max_age` read now) `H`; `H` is kept monotone. The
-  setting's own transaction writes no horizon: the one writer of `H` is `horizon`, run first in the transaction of
-  each JWKS fetch, of `addNextKey` and of `rotateKey`, and it raises `H` to the later of itself and `now()` plus the
-  value last seen when the value it sees differs. The model's change at `L` from `v` is that first sight of the new
-  value (its `L` is no earlier than the setting's commit, and every answer that announced `v` came before it, because
-  each answer runs `horizon` first), so `H` ≥ `L + v` as the model asks; rotate compares the stored
+- [ ] every key create (`POST /signing_keys`, `AddNextKey`, `firstKey`) sets `not_before` = max (`t` + the max-age
+  last seen, `signing_horizon.max_age_ms`, read by the trigger) `H`: the value the JWKS last announced, which is the
+  model's max-age in force at a fetch; `H` is kept monotone. The setting's own transaction writes no horizon: the one
+  writer of `H` is `horizon`, run first in the transaction of each JWKS fetch, of `addNextKey` and of `rotateKey`; it
+  reads the stored value, and only when the value it sees differs (the fetch's write branch; the read-only branch sees
+  it unchanged and writes nothing) raises `H` to the later of itself and `now()` plus the value last seen. The model's
+  change at `L` from `v` is that first sight of the new value (its `L` is no earlier than the setting's commit, and
+  every answer that announced `v` came before it, because each answer runs `horizon` first), so `H` ≥ `L + v` as the
+  model asks; rotate compares the stored
   `not_before` with `Request.At` (the API) or `now()` (the operator), never with a max-age read at the rotate; rotate
   reads `identity.keys.retired_window` once;
 - [ ] the JWKS response announces `Cache-Control: max-age` = the `jwks_max_age` in force when served, never more (no

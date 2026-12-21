@@ -119,7 +119,12 @@ The world the Go must make true (the Go test list):
    `session` table, and an app's sweep written so would not be covered). Test: the race of Go-must 4 run with z0's own
    sweeping writers (the user's delete, `end_credentials`), not only the hand-written SQL.
    A writer that ONLY ends families (an end, `stop`: a logout, the end of one token or of one family by its id) needs
-   no isolation level for this law (`rc_ends_keep_cut`); other laws may still bind it (`/revoke` ends a family that a
+   no isolation level for this law (`rc_ends_keep_cut`), on two world conditions that make the state the database
+   reaches `Below` the SERIALIZABLE writers' serial state (its hypothesis `hu`, not proved here): the end writes only
+   `deleted_at` of the rows it names (it makes nothing live and changes no table), and no SERIALIZABLE writer's effect
+   depends on having read a family live or ended (`below_step`: an issue reads the table, a sweep only ends; a new
+   SERIALIZABLE writer that reads a family's liveness to decide what it writes needs its own argument); other laws may
+   still bind it (`/revoke` ends a family that a
    rotation can add to concurrently: `Tokens.rc_family_end_misses_successor` keeps it SERIALIZABLE). A logout at READ
    COMMITTED is such an end: `endBrowserSQL` reads and writes only its own token row by digest, and the
    deferred `session_settle` reads only the rows of its own record (a browser record is named by its one token,
@@ -574,18 +579,25 @@ theorem rc_ends_keep_cut (tbl : D → P → Option Bool) (p : P) (es : List (Ev 
   invP_below hu (asked_keeps_cut tbl p es s hs hc)
 
 /-- Non-vacuity of `rc_ends_keep_cut`: the one family of an issue ended by an end the serial history does not contain
-is `Below` that history's state, and the law holds there. Control: `Below` is needed, since a state with the family
-live under a table that refuses it (the same families, not `Below` the history's) breaks the law. -/
+is `Below` that history's state, and the law holds there. Control, on `Below`'s liveness clause ("at most as live"),
+the one the READ COMMITTED argument rests on: the history "an issue, then a sweep that refuses everyone" is `Covered`
+and ends the family; the state with the same table and that family live is not `Below` it, and breaks the law. -/
 theorem rc_end_witness :
     Below (⟨true, [⟨(), false⟩]⟩ : St Bool Unit) (run tblM ⟨true, []⟩ [.issue ()]) ∧
       InvP tblM () (⟨true, [⟨(), false⟩]⟩ : St Bool Unit) ∧
+      Covered tblM () ⟨true, []⟩ [.issue (), .cut false (fun _ => true)] ∧
+      (run tblM ⟨true, []⟩ [.issue (), .cut false (fun _ => true)]).d = false ∧
+      ¬ Below (⟨false, [⟨(), true⟩]⟩ : St Bool Unit) (run tblM ⟨true, []⟩ [.issue (), .cut false (fun _ => true)]) ∧
       ¬ InvP tblM () (⟨false, [⟨(), true⟩]⟩ : St Bool Unit) := by
   have hb : Below (⟨true, [⟨(), false⟩]⟩ : St Bool Unit) (run tblM ⟨true, []⟩ [.issue ()]) :=
     ⟨rfl, .cons ⟨rfl, fun h => by simp at h⟩ .nil⟩
-  refine ⟨hb, rc_ends_keep_cut tblM () _ _ (by intro f hf; simp at hf) (by simp [Covered, Safe]) hb, ?_⟩
-  intro h
-  have := h ⟨(), true⟩ (by simp) rfl rfl
-  simp [tblM] at this
+  refine ⟨hb, rc_ends_keep_cut tblM () _ _ (by intro f hf; simp at hf) (by simp [Covered, Safe]) hb,
+    by simp [Covered, Safe], by decide, ?_, ?_⟩
+  · rintro ⟨-, h⟩
+    cases h with | cons h _ => exact absurd (h.2 rfl) (by decide)
+  · intro h
+    have := h ⟨(), true⟩ (by simp) rfl rfl
+    simp [tblM] at this
 
 /-- **end_story** (non-vacuity). Two families of one user; a point end of the first (its place `0`) ends it alone; a
 sweep later ends the other; ends placed before, between and after the sweep all keep the law, and so does a history

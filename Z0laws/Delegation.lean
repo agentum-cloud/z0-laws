@@ -63,8 +63,9 @@ Laws.
 
 Non-vacuity: `david_anna` (every cell, over `tA`, on the key path and the consent path:
 the delegated rows are the direct rows cut by A's scopes; the standing bot answers David and Anna alike), `blind_tA`
-(`via_eq_meet` applies to it, under any two stores), `blind_with_exists` (a table with an `exists` cell, a membership
-count on `$actor.id`, is `Blind`, and `via_eq_meet` decides it both ways),
+(`via_eq_meet` applies to it, under any two stores), `blind_with_exists` (`tM`, whose `exists` cell is a membership
+count on `$actor.id`, is `Blind` under two stores that differ only on the count of `$actor.via`, which the same stores
+make `tX` not `Blind`; `via_eq_meet` decides `tM` both ways),
 `ex_safe_strict` (a `safe`, not blind, table: `DAnti` holds by `anti_of_safe`, and through A David reads less than
 directly), `ex_deputy`, `ex_no_write_down`, `ex_team_read` (a comment read by team membership through an `exists`,
 and updated by F along a chain; the update-only write row makes the update carry the run).
@@ -838,24 +839,52 @@ theorem ex_team_read :
     .chain (s := ⟨[(5, 1), (4, 1)], (5, 1)⟩) (s' := ⟨[(4, 1)], (5, 1)⟩) (by decide) rfl rfl (by simp) h0
   exact ⟨by decide, by decide, h1, by decide, by decide, by decide, by decide, by decide⟩
 
-/-- Non-vacuity of `Blind` with an `exists` cell (the common case, a membership count on `$actor.id`): the table `tX`
-has an `exists` cell, and under the membership store answered for Anna (the same actor directly and through A, so the
-same answer) it is `Blind`. `via_eq_meet` then decides it both ways: Anna through A on the consent path reads David's
-slip with both scopes, and is cut with `{ledger:read}` alone. -/
+/-- A membership count on `$actor.id` ("the rows of the team that name the actor"), as an `exists` cell on field 8. -/
+def cMem : Col := ⟨.ex, 8⟩
+def rM : Row := { cells := [(cAct, .eq (.lit sGet)), (cMem, .eq (.lit (.int 1)))], eff := .allow }
+/-- Payslips read by team membership (resource 2): the row's only discriminating cell is the membership count. -/
+def tM : Table := { res := 2, rows := [rM] }
+/-- The store's answers for the direct request: the membership count (field 8) finds the actor in the team; the count
+on `$actor.via` (field 7) finds nothing. -/
+def exMem : Ex := fun f _ => decide (f = 8)
+/-- The store's answers for the request through A: the same actor, so the same membership count; the count on
+`$actor.via` finds A's row. The two stores differ. -/
+def exMemD : Ex := fun f _ => decide (f = 8) || decide (f = 7)
+
+/-- Non-vacuity of `Blind` with an `exists` cell (the common case, a membership count on `$actor.id`). The stores of
+the direct request and of the request through A differ (on the count that reads `$actor.via`), and the table `tM` with
+an `exists` cell is still `Blind`, because its one `exists` cell is the membership count, which they answer alike.
+`ExAlike` is the store's guarantee for a count whose where reads no delegation fact (`$actor.via`, `$request.kind`,
+...): it is given here by the two stores, not derived from the cell. With the same stores, `tX`, whose count reads
+`$actor.via`, is not `Blind` (as in `count_via_not_blind`). `via_eq_meet` then decides `tM` both ways: Anna through A on
+the consent path reads David's slip with both scopes, and is cut with `{ledger:read}` alone. -/
 theorem blind_with_exists :
-    Blind [] [tX] 2 (exTeam (person anna)) (exTeam (person anna)) ∧ ¬ NoExCell [tX] 2 ∧
+    Blind [] [tM] 2 exMem exMemD ∧ ¬ NoExCell [tM] 2 ∧ exMemD 7 recL ≠ exMem 7 recL ∧
+    ¬ Blind [] [tX] 2 exMem exMemD ∧
     ScopeCheck.answer (fun _ => true)
-        (fun (_ : Unit) => ans {} catS [tX] 2 (exTeam (person anna)) (lower [] getQ (viaC (person anna) both)) (slip david))
+        (fun (_ : Unit) => ans {} catS [tM] 2 exMemD (lower [] getQ (viaC (person anna) both)) (slip david))
         (fun _ => [payslipRead]) (some ⟨both, true⟩) () = .allow ∧
     ¬ ScopeCheck.answer (fun _ => true)
-        (fun (_ : Unit) => ans {} catS [tX] 2 (exTeam (person anna))
-          (lower [] getQ (viaC (person anna) [ledgerRead])) (slip david))
+        (fun (_ : Unit) => ans {} catS [tM] 2 exMemD (lower [] getQ (viaC (person anna) [ledgerRead])) (slip david))
         (fun _ => [payslipRead]) (some ⟨[ledgerRead], true⟩) () = .allow := by
-  have hB : Blind [] [tX] 2 (exTeam (person anna)) (exTeam (person anna)) := ⟨by decide, exAlike_self _ _ _⟩
-  refine ⟨hB, by decide, ?_, fun h => ?_⟩
-  · exact (via_eq_meet [] [] catS [tX] 2 _ _ (fun _ => getQ) (fun _ => getQ) (person anna) agentA .agent tAccess both
+  have hE : ExAlike [tM] 2 exMem exMemD := by
+    intro t ht _ _ x hx _ p hp hs r
+    simp only [List.mem_singleton] at ht
+    subst ht
+    simp only [tM, List.mem_singleton] at hx
+    subst hx
+    simp only [rM, List.mem_cons, List.not_mem_nil, or_false] at hp
+    rcases hp with rfl | rfl
+    · simp [cAct] at hs
+    · simp [cMem, exMem, exMemD]
+  have hB : Blind [] [tM] 2 exMem exMemD := ⟨by decide, hE⟩
+  refine ⟨hB, by decide, by decide, fun h => ?_, ?_, fun h => ?_⟩
+  · have := h.2 tX (List.mem_singleton.2 rfl) rfl rfl rX (List.mem_singleton.2 rfl) rfl (cEx, .eq (.lit (.int 1)))
+      (by simp [rX]) rfl recL
+    revert this; decide
+  · exact (via_eq_meet [] [] catS [tM] 2 _ _ (fun _ => getQ) (fun _ => getQ) (person anna) agentA .agent tAccess both
       (slip david) () ⟨fun _ _ => rfl, rfl, rfl⟩ hB (fun _ => true) (fun _ => [payslipRead])).2 ⟨by decide, by decide⟩
-  · have := ((via_eq_meet [] [] catS [tX] 2 _ _ (fun _ => getQ) (fun _ => getQ) (person anna) agentA .agent tAccess
+  · have := ((via_eq_meet [] [] catS [tM] 2 _ _ (fun _ => getQ) (fun _ => getQ) (person anna) agentA .agent tAccess
       [ledgerRead] (slip david) () ⟨fun _ _ => rfl, rfl, rfl⟩ hB (fun _ => true) (fun _ => [payslipRead])).1 h).2
     exact absurd (this payslipRead (by simp)) (by decide)
 
