@@ -106,6 +106,13 @@ What the Go must satisfy (each a hypothesis or a statement of the model; the Go 
 - [ ] the issue, the change, the reset and `end_credentials` are SERIALIZABLE (retried on 40001/40P01), so the
   committed ones are a serial order (`prun`): the issue reads the password row the change writes, and the change's
   ends read by predicate the token rows the issue inserts, so two that overlap cannot both commit unserialized.
+- [ ] the lock a transaction takes first on its user's row (`FOR NO KEY UPDATE`) is not in the model, and no law here
+  needs it: every law holds for every serial order of committed SERIALIZABLE transactions, wherever the lock and the
+  snapshot fall. PostgreSQL takes a SERIALIZABLE transaction's snapshot when its first statement begins, before that
+  statement waits for a row lock, so no row lock can precede the snapshot, whichever statement comes first: a waiter
+  whose locked row the holder updated gets 40001 when the holder commits and runs again with a new snapshot; one whose
+  row the holder only locked goes on, and SSI judges the rest. The lock turns two writers of one user into a wait and
+  at most one 40001 in place of a deadlock found after `deadlock_timeout`: liveness, not safety.
 
 Not modelled: the argon2 comparison (`h` is the hash the check matched; a wrong password never gets one); the
 throttle; who may consent (`mayConsent`, the engine's rows: `OAuth`); the scopes a code carries (`OAuth`,

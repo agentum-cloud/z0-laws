@@ -45,6 +45,10 @@ Laws.
   `old_token_still_checked`: the condition of
   (2) met by `afterMigration cat old` (the catalogue's names and every name derived before); a reference, not the Go
   route (no retired-name list: compatibility code).
+* `drop_name_moves_only_flagless`: a catalogue that drops names (an `Only` action that no client can reach leaves it)
+  changes an answer only for a token without `CheckScopes` that holds a dropped name and no kept one: every other
+  token is checked under both sets or under neither, and `checked_exact` holds under the new set as under the old.
+  Such a token is the hole of `migration_keeps_check` (2), shown by `dropped_name_opens`.
 Witness: `go_cases` (the Go test list, one conjunct each), `issued_cases`. Controls: `flag_only_breaks` (a trigger on
 `CheckScopes` alone lets a `notes:read` token delete), `any_scope_breaks` (a trigger on any non-empty list refuses
 every op to a login client's token that sends only `openid`), `dropped_name_opens` (a trigger read from the new
@@ -74,6 +78,12 @@ What the Go must make true (the tests):
   `notes:delete`); a `notes:read` token is refused a list (`insufficient_scope`, `notes:list`) and still reads; a
   PATCH with an action and another edit names `notes:patch`; a z0-issued token holding only `openid` is refused every
   operation (a product consequence).
+- [ ] the catalogue may drop a name nothing reaches (an `Only` action with no override route): every operation's
+  need is unchanged, a request of that action is still refused before the check (the table, `check_never_widens`),
+  and a handler's Do of it (`AsHandler`, no Principal) is not checked (`no_principal_unchecked`). A Do of
+  `AsHandlerFor(h, p)` with a checked `p` outside an override route still needs the dropped name and gets the answer it
+  got before (`drop_name_moves_only_flagless`). Test: a z0-issued token holding the dropped
+  name alone is refused a delete under an allowing table (`issued_token_always_checked`);
 - [ ] kept for later: a flagless token holding only a name a schema change dropped is judged by the table alone
   (`migration_keeps_check` (2)). For the oidc verifier that is only its login client's token (`OidcScope`: every
   other token of it carries `CheckScopes`); a hand-written verifier's or a `WithClaims` mapper's flagless token as
@@ -271,6 +281,36 @@ theorem old_token_still_checked (old cat : N → Bool) (tbl : Op → Bool) (need
     · exact ((migration_keeps_check old (afterMigration cat old)).1 p hf).2
   exact ⟨hc', checked_exact _ tbl need p op hc' ht⟩
 
+/-- **drop_name_moves_only_flagless.** A catalogue that drops names (`new` keeps a part of `old`; an action no client
+can reach leaves it) changes the answer of a request only for a token without `CheckScopes` that holds an old name and
+no new one: every other token is checked under both sets or under neither, and gets one answer. -/
+theorem drop_name_moves_only_flagless (old new : N → Bool) (hsub : ∀ n, new n = true → old n = true)
+    (tbl : Op → Bool) (need : Op → List N) (p : Principal N) (op : Op)
+    (hne : answer new tbl need (some p) op ≠ answer old tbl need (some p) op) :
+    p.checkScopes = false ∧ (∃ n ∈ p.scopes, old n = true) ∧ ∀ n ∈ p.scopes, new n = false := by
+  have hcne : checked new p ≠ checked old p := by
+    intro he; apply hne; simp only [answer, judgeBy, passes, he]; rfl
+  have mono : checked new p = true → checked old p = true := by
+    simp only [checked, Bool.or_eq_true, List.any_eq_true]
+    rintro (h | ⟨n, hn, hd⟩)
+    · exact .inl h
+    · exact .inr ⟨n, hn, hsub n hd⟩
+  have hold : checked old p = true := by
+    by_contra h
+    rw [Bool.not_eq_true] at h
+    have hn : checked new p = false := by
+      cases hn : checked new p
+      · rfl
+      · exact absurd (mono hn) (by simp [h])
+    exact hcne (hn.trans h.symm)
+  have hnew : checked new p = false := by
+    cases h : checked new p
+    · rfl
+    · exact absurd (h.trans hold.symm) hcne
+  simp only [checked, Bool.or_eq_false_iff, List.any_eq_false] at hnew
+  refine ⟨hnew.1, ?_, fun n hn => by simpa using hnew.2 n hn⟩
+  simpa [checked, hnew.1, List.any_eq_true] using hold
+
 /-! ## The Go test list as witnesses, and the controls (the `notes` resource with the action `publish`) -/
 
 /-- Scope names: what `z0.Scopes` derives for `notes`, one a schema declares (`billing:audit`),
@@ -384,6 +424,18 @@ theorem dropped_name_opens :
       .insufficient [.notesList] ∧
     answer (afterMigration catNew derivedN) allowAll needN (some (tok [.notesRead])) .read = .allow := by
   decide
+
+/-- Witness of `drop_name_moves_only_flagless`: its hypotheses hold (`catNew` keeps a part of `derivedN`, and a
+flagless token holding only the dropped `sessions:revoke` gets another answer), and its conclusion is met by that token;
+a z0-issued one (`CheckScopes`) gets one answer under both sets. -/
+theorem drop_witness :
+    (∀ n, catNew n = true → derivedN n = true) ∧
+    answer catNew allowAll needN (some (tok [.sessionsRevoke])) .delete ≠
+      answer derivedN allowAll needN (some (tok [.sessionsRevoke])) .delete ∧
+    answer catNew allowAll needN (some (tok [.sessionsRevoke] true)) .delete =
+      answer derivedN allowAll needN (some (tok [.sessionsRevoke] true)) .delete := by
+  refine ⟨fun n => ?_, by decide, by decide⟩
+  cases n <;> decide
 
 /-- Witness of `migration_keeps_check` (1) and `issued_token_always_checked` (the issuer-flag route, the Go tests): under the
 new catalogue's trigger set alone (`catNew`, no retired-name list), a z0-issued token (`CheckScopes`) holding only the

@@ -49,8 +49,18 @@ Laws.
   a key of the deploy: a holder of keys none of which is one opens no value, whatever AAD it tries.
 * `no_kek_fails_closed`: with no KEK a write of a Secret is refused and stores nothing; whatever a write stores is read
   at rest only by a holder of the KEK that sealed it.
+* Owners (whose code opens a sealed value). `decl r` is the plugins that list `r` in their `Schemas` (none: the app's
+  own resource; core is a plugin of its own), `opensBy` is `OpenedBy`, a raw read (`rawRead`) cuts what its code does
+  not open. A Do's code (`codeOf`) is, under `As(p)`, the code that holds the context the Do starts from, and under a
+  handler's authority that handler's. `one_owner`: with the start's check `OneOwner` (no two different plugins list one
+  resource), the code of one owner opens `r` iff it is `r`'s owner: ownership is a function. `hook_opens_own`: a Hook
+  of `s` opens `r` iff `s` and `r` have one owner. `as_principal_never_opens`: a Do of `As(p)` opens `r` iff the code
+  it runs in owns `r`, whatever `p`. `foreign_code_blind`: what code that does not own `r` reads of a record of `r` does
+  not depend on its sealed values. `plugin_as_app_principal_refused`: a plugin's code acting through `As(p)`, for any
+  `p`, the app's owner included, opens no sealed value of the app's own resource.
 Witnesses: `same_plain_witness`, `complete_witness`, `moved_witness`, `enc_moved_witness` (a value moved between two
-fields of z0 addresses is refused), `dump_witness`.
+fields of z0 addresses is refused), `dump_witness`, `owners_read_witness` (the owners' Dos of `As(p)` read their sealed
+values, a plugin's on the app's resource reads the record without it).
 Controls (each a counterexample for a weakened design):
 * `rewrap_no_aad_launders`: a rewrap that opens without the row's AAD re-seals a moved value under its new place, which
   then opens with the other row's secret;
@@ -70,6 +80,12 @@ Controls (each a counterexample for a weakened design):
 * `no_kek_stores_plain`: a write that, with no KEK, stores the plain text instead of refusing gives it to a reader at
   rest who holds no key at all (`no_kek_fails_closed` is the design: close to its definition, its weight is this
   control and Go-must 2).
+* `cleared_as_leaks`: `As` that clears the code mark of its context (`codeOfCleared`) makes a plugin's Do of `As(p)`
+  the app's code, which reads the app's sealed value; the check holds there, so the clearing alone leaks
+  (`as_principal_never_opens` is close to the definition of `codeOf`: its weight is this control and Go-must 13);
+* `sealed_only_check_hook_mixes`: a check on the resources with a sealed field alone passes one with none that two
+  plugins list; then both plugins' code opens it, and its Hook opens the sealed values of each plugin's own resources:
+  one piece of code opens the Secrets of two owners.
 
 What the Go must satisfy (the test list):
 1. Every `Secret()` field is sealed; there is no other mark. A start with a Secret field and no KEK is refused, naming
@@ -94,8 +110,9 @@ What the Go must satisfy (the test list):
    in the write and opens in the read, inside core; the plain text reaches only the code that owns the resource. The
    owners of a resource are the plugins that declare it in their `Schemas` (kept when the app replaces the plugin's
    type), the app for a resource of its own, and core for core's. That code is a Hook of a resource the same owner
-   declares, the Match of the owner's handler, a Do as the owner's handler (`AsHandler`, `AsHandlerFor`), and, for the
-   app's own resources, the app's Hooks and a Do as no handler (`As`). Every other raw read (another owner's Hook, Match
+   declares, the Match of the owner's handler, a Do as the owner's handler (`AsHandler`, `AsHandlerFor`), a Do of `As`
+   from a context of the owner's code (Go-must 13), and, for the app's own resources, the app's Hooks and a Do of `As`
+   from a context that carries no plugin's code mark. Every other raw read (another owner's Hook, Match
    or Do, and the `Request.Outer` of a write the Hook's owner does not own) gets the record without the field, as a get
    does. Core's own checks (the approval check, the rewrap) read through the store. A rule reads every value, but no
    row can test or reference a Secret (`secret_field`), so no rule's outcome depends on one
@@ -150,6 +167,19 @@ What the Go must satisfy (the test list):
 12. Identity: `signing_keys.private_enc` is a Secret field, so sealed by core; `signing.go`'s seal, open and gcm and
    kek.go's signing branch go; `identity.mfa` keeps kek.go's branch until P1b, which declares it a Secret field and
    deletes kek.go.
+13. One owner per resource, and the code decides (`one_owner`, `hook_opens_own`, `as_principal_never_opens`,
+   `foreign_code_blind`, `plugin_as_app_principal_refused`; controls `cleared_as_leaks`, `sealed_only_check_hook_mixes`).
+   (a) The start refuses (exit 2) a resource that two different plugins list in their `Schemas`, naming the resource and
+   both plugins, whether or not it has a Secret field; plugins are compared by name, so one plugin that lists a type
+   twice is one owner. (b) A Do's code is the code mark of the context it starts from under `As(p)`, and the handler's
+   under `AsHandler(h)` and `AsHandlerFor(h, p)`: `As` keeps the code mark and clears the rest. The code mark is not the
+   request's `Handler`: under `As(p)` the rows still see `p` and no `$request.handler`. Every context z0 hands a plugin's
+   code carries that plugin's code mark (its Hooks, its handler's Match and Func, its `Start` and `Prune`, its
+   `Routes` and `Pages`), and no public function removes it; a context the app's own code holds carries none. Tests: a
+   plugin's route, `Start` and Match each call `Do(ctx, As(p))` with `p` the app's owner, and `Tx.Get` of an app
+   resource with a Secret answers the record without it; the app's own `Do(ctx, As(p))` gets it; the plugin's
+   `Do(ctx, As(p))` on its own resource gets it; `$request.handler` of the plugin's `As(p)` write is empty; a start
+   with two plugins that list one resource (with and without a Secret) is refused naming both.
 
 Not modelled: the batches and their retries (each batch's reads and writes are events of the schedule; a retried batch
 re-reads); two rewraps at once (one `mem`: the later conditional write is a no-op, and `step_rw_sEq` holds for any
@@ -159,7 +189,9 @@ seal written back at its own address by a database writer opens as current (the 
 value to its address and keeps it confidential, it does not promise freshness; once the previous keys are dropped an
 old-key seal no longer opens); the length of a ciphertext (it tells the plain text's length: the cut keeps it from
 every answer, a dump reader sees it); the bound on seals per key with random nonces (2^32, NIST SP 800-38D); nullable
-Secret fields (a NULL column holds no seal and is not opened).
+Secret fields (a NULL column holds no seal and is not opened); in the owners' part, where the code mark comes from
+(`src` is an input: z0 puts it on every context it hands a plugin's code, Go-must 13) and a handler's handle given to
+another plugin's code (`ModuleWrite.module_mark_unforgeable`: only the code that holds the handle acts as it).
 -/
 
 namespace Z0laws.Sealed
@@ -954,5 +986,195 @@ at rest who holds no key reads it. -/
 theorem no_kek_stores_plain : writeCell (B := Nat) false none 1 0 10 = some (.plain 10) ∧
     atRest (B := Nat) [] (.plain 10) = some 10 :=
   ⟨rfl, rfl⟩
+
+/-! ## Owners: whose code opens a sealed value -/
+
+section Owners
+
+variable {R P F Prin : Type} [DecidableEq P]
+
+/-- The start's check on the resources `sel` selects: no two different plugins list one of them in their `Schemas`.
+`decl r` is the plugins that list `r` (`[]`: the app's own resource; core is one plugin of its own). -/
+def OneOwnerOn (sel : R → Bool) (decl : R → List P) : Prop :=
+  ∀ r, sel r = true → ∀ p ∈ decl r, ∀ q ∈ decl r, p = q
+
+/-- The design's check: one owner for every resource, whatever its fields. -/
+def OneOwner (decl : R → List P) : Prop := OneOwnerOn (fun _ => true) decl
+
+/-- The owner of a resource: the plugin that lists it, `none` for the app's own. -/
+def owner (decl : R → List P) (r : R) : Option P := (decl r).head?
+
+/-- The code of the plugins `cs` opens the sealed values of `r` (`model.Resource.OpenedBy`): an app resource by the
+app's code alone (no plugin), a plugin's resource by code of a plugin that lists it. -/
+def opensBy (decl : R → List P) (cs : List P) (r : R) : Bool :=
+  if decl r = [] then cs.isEmpty else cs.any fun o => decide (o ∈ decl r)
+
+/-- **one_owner.** With the start's check, ownership is a function: the code of one owner `c` (a plugin, or `none`
+for the app) opens the sealed values of `r` iff `c` is the owner of `r`. -/
+theorem one_owner {decl : R → List P} (h : OneOwner decl) (r : R) (c : Option P) :
+    opensBy decl c.toList r = true ↔ c = owner decl r := by
+  unfold opensBy owner
+  cases hd : decl r with
+  | nil => cases c <;> simp
+  | cons p ds =>
+    have hp : ∀ q ∈ p :: ds, q = p := fun q hq => h r rfl q (hd ▸ hq) p (by simp [hd])
+    cases c with
+    | none => simp
+    | some o =>
+      simp only [Option.toList_some, reduceCtorEq, if_false, List.any_cons, List.any_nil, Bool.or_false,
+        decide_eq_true_eq, List.head?_cons, Option.some.injEq]
+      exact ⟨hp o, fun ho => ho ▸ List.mem_cons_self⟩
+
+/-- Under the check, the code of all the plugins that list `s` (a Hook of `s` runs as them) opens what the code of
+the owner of `s` alone opens. -/
+theorem opensBy_decl {decl : R → List P} (h : OneOwner decl) (s r : R) :
+    opensBy decl (decl s) r = opensBy decl (owner decl s).toList r := by
+  unfold owner
+  cases hd : decl s with
+  | nil => rfl
+  | cons p ds =>
+    have hp : ∀ q ∈ p :: ds, q = p := fun q hq => h s rfl q (hd ▸ hq) p (by simp [hd])
+    have hany : ((p :: ds).any fun o => decide (o ∈ decl r)) = decide (p ∈ decl r) := by
+      rw [Bool.eq_iff_iff, List.any_eq_true]
+      exact ⟨fun ⟨o, ho, hr⟩ => hp o ho ▸ hr, fun hr => ⟨p, List.mem_cons_self, hr⟩⟩
+    simp [opensBy, hany]
+
+/-- **hook_opens_own.** With the check, a Hook of `s` (its code is the plugins that list `s`) opens the sealed values
+of `r` iff `s` and `r` have one owner. -/
+theorem hook_opens_own {decl : R → List P} (h : OneOwner decl) (s r : R) :
+    opensBy decl (decl s) r = true ↔ owner decl s = owner decl r := by
+  rw [opensBy_decl h]; exact one_owner h r _
+
+/-- Who a `Do` acts as: `As(p)`, `AsHandler(h)`, `AsHandlerFor(h, p)`. A handler's authority needs its handle, which
+only the code of its plugin holds (`ModuleWrite.module_mark_unforgeable`). -/
+inductive Auth (P Prin : Type) where
+  | as (p : Prin)
+  | asHandler (h : P)
+  | asHandlerFor (h : P) (p : Prin)
+
+/-- The code a Do is, the design: under `As`, the code that holds the context the Do starts from (`src`, the
+plugin's code mark on that context, `none` for the app's code); under a handler's authority, that handler's. The
+principal never enters it. -/
+def codeOf (src : Option P) : Auth P Prin → Option P
+  | .as _ => src
+  | .asHandler h => some h
+  | .asHandlerFor h _ => some h
+
+/-- The weak design: `As` clears every mark of the context it is given, so its Do is the app's
+code wherever it runs. -/
+def codeOfCleared (src : Option P) : Auth P Prin → Option P
+  | .as _ => none
+  | a => codeOf src a
+
+/-- `model.Unopened`: the record without the sealed fields of its resource. -/
+def unopened (sealed : R → F → Bool) (r : R) (rec : F → Option Nat) : F → Option Nat :=
+  fun f => if sealed r f then none else rec f
+
+/-- A raw read of a record of `r` by the code `c` (a Do's `Tx.Get` and `Tx.List`, a Hook's or a Match's Reader): the
+record, with its sealed fields opened only when `c` opens `r`. -/
+def rawRead (decl : R → List P) (sealed : R → F → Bool) (c : Option P) (r : R) (rec : F → Option Nat) :
+    F → Option Nat :=
+  if opensBy decl c.toList r then rec else unopened sealed r rec
+
+/-- **as_principal_never_opens.** With the check, a Do of `As(p)` opens the sealed values of `r` iff the code it runs
+in owns `r`, whatever the principal `p`: the owner of the code decides, never the principal it acts as. -/
+theorem as_principal_never_opens {decl : R → List P} (h : OneOwner decl) (src : Option P) (p : Prin) (r : R) :
+    opensBy decl (codeOf src (.as p)).toList r = true ↔ src = owner decl r :=
+  one_owner h r src
+
+/-- **foreign_code_blind.** With the check, what code that does not own `r` reads of a record of `r` does not depend
+on its sealed values: two records equal on every field that is not sealed read the same. -/
+theorem foreign_code_blind {decl : R → List P} (h : OneOwner decl) (sealed : R → F → Bool) (c : Option P) (r : R)
+    (hc : c ≠ owner decl r) (rec₁ rec₂ : F → Option Nat) (he : ∀ f, sealed r f = false → rec₁ f = rec₂ f) :
+    rawRead decl sealed c r rec₁ = rawRead decl sealed c r rec₂ := by
+  have ho : opensBy decl c.toList r = false := by
+    rw [← Bool.not_eq_true, one_owner h]; exact hc
+  funext f
+  cases hs : sealed r f
+  · simp [rawRead, ho, unopened, hs, he f hs]
+  · simp [rawRead, ho, unopened, hs]
+
+/-- **plugin_as_app_principal_refused.** With the check, a plugin's code that acts as any principal `p` (the app's
+owner included) through `As(p)` opens no sealed value of the app's own resource, and what it reads of one does not
+depend on its sealed values. -/
+theorem plugin_as_app_principal_refused {decl : R → List P} (h : OneOwner decl) (sealed : R → F → Bool) (a : P)
+    (p : Prin) (r : R) (happ : decl r = []) (rec₁ rec₂ : F → Option Nat)
+    (he : ∀ f, sealed r f = false → rec₁ f = rec₂ f) :
+    opensBy decl (codeOf (some a) (.as p)).toList r = false ∧
+      rawRead decl sealed (codeOf (some a) (.as p)) r rec₁ = rawRead decl sealed (codeOf (some a) (.as p)) r rec₂ := by
+  have hc : codeOf (some a) (Auth.as p) ≠ owner decl r := by simp [codeOf, owner, happ]
+  exact ⟨by rw [← Bool.not_eq_true, one_owner h]; exact hc, foreign_code_blind h sealed _ r hc rec₁ rec₂ he⟩
+
+/-! ### Witnesses and controls of the owners -/
+
+/-- Resources: 0 is listed by the plugins 10 and 11, 1 by 10, 2 by 11, every other is the app's. -/
+def declX : Nat → List Nat
+  | 0 => [10, 11]
+  | 1 => [10]
+  | 2 => [11]
+  | _ => []
+
+/-- 0 has no sealed field, every other resource has one. -/
+def sealedX : Nat → Bool
+  | 0 => false
+  | _ => true
+
+/-- One owner each: the app's 3, the plugin 10's 1 and the plugin 11's 2. -/
+def declW : Nat → List Nat
+  | 1 => [10]
+  | 2 => [11]
+  | _ => []
+
+/-- Field 0 is sealed, field 1 is not, on every resource. -/
+def sealedW (_ : Nat) (f : Nat) : Bool := f == 0
+
+/-- Two records that differ only in the sealed field. -/
+def recS (v : Nat) (f : Nat) : Option Nat := if f = 0 then some v else some 1
+
+theorem declW_one : OneOwner declW := by
+  intro r _ p hp q hq
+  match r with
+  | 1 | 2 => simp_all [declW]
+  | 0 | n + 3 => simp [declW] at hp
+
+/-- **Witness `owners_read_witness`.** Every hypothesis holds and the laws do not close everything: the app's Do of
+`As(p)` reads the sealed value of its own resource 3, the plugin 10's Do of `As(p)` reads that of its resource 1, and
+the plugin 10's Do of `As(p)` on the app's 3 reads the record without it (field 1 kept). -/
+theorem owners_read_witness (p : Nat) :
+    OneOwner declW ∧
+    rawRead declW sealedW (codeOf none (.as p)) 3 (recS 7) 0 = some 7 ∧
+    rawRead declW sealedW (codeOf (some 10) (.as p)) 1 (recS 7) 0 = some 7 ∧
+    rawRead declW sealedW (codeOf (some 10) (.as p)) 3 (recS 7) 0 = none ∧
+    rawRead declW sealedW (codeOf (some 10) (.as p)) 3 (recS 7) 1 = some 1 := by
+  refine ⟨declW_one, ?_, ?_, ?_, ?_⟩ <;> simp [rawRead, codeOf, opensBy, declW, sealedW, recS, unopened]
+
+/-- **Control `cleared_as_leaks`.** With `As` clearing the code mark, the plugin 10's code acting
+as any principal reads the sealed value of the app's resource 3: two records that differ only there read differently,
+the leak `plugin_as_app_principal_refused` rules out. The check holds, so the leak is the clearing alone. -/
+theorem cleared_as_leaks (p : Nat) :
+    OneOwner declW ∧
+    rawRead declW sealedW (codeOfCleared (some 10) (.as p)) 3 (recS 7) ≠
+      rawRead declW sealedW (codeOfCleared (some 10) (.as p)) 3 (recS 8) := by
+  refine ⟨declW_one, fun he => ?_⟩
+  have := congrFun he 0
+  simp [rawRead, codeOfCleared, opensBy, declW, sealedW, recS] at this
+
+/-- **Control `sealed_only_check_hook_mixes`.** A check on the resources with a sealed field alone passes resource 0
+(no sealed field, listed by the plugins 10 and 11), and then: the code of 10 and the code of 11 both open 0 (two
+owners), and a Hook of 0 opens the sealed values of 1 (10's alone) and of 2 (11's alone): one piece of code opens the
+Secrets of two owners. The check must hold for every resource. -/
+theorem sealed_only_check_hook_mixes :
+    OneOwnerOn sealedX declX ∧ ¬ OneOwner declX ∧
+    opensBy declX [10] 0 = true ∧ opensBy declX [11] 0 = true ∧
+    opensBy declX (declX 0) 1 = true ∧ opensBy declX (declX 0) 2 = true := by
+  refine ⟨?_, fun h => ?_, by decide, by decide, by decide, by decide⟩
+  · intro r hr p hp q hq
+    match r with
+    | 0 => simp [sealedX] at hr
+    | 1 | 2 => simp_all [declX]
+    | n + 3 => simp [declX] at hp
+  · exact absurd (h 0 rfl 10 (by simp [declX]) 11 (by simp [declX])) (by decide)
+
+end Owners
 
 end Z0laws.Sealed
