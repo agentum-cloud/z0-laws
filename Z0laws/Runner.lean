@@ -34,7 +34,7 @@ Laws.
   once claim `r` no longer holds the row and no later claim uses the id `r`, every failure and `RetryAt` it sends
   changes nothing (the run is the run without them); its success still delivers (`Outbox.late_success_delivers`).
   `lease_exclusive_per_handler`'s ghost list drops every hold of `r` at `stop r`, so it names the deliveries in flight
-  only when each claim has its own `r`: the same Go-must.
+  only when each claim has its own `r`: the same Go-must (control `reused_id_ghost_drops_holder`).
 * `handlers_all_or_retry`: the message is delivered iff one of its first `N` attempts had every handler succeed, and
   the calls made are every handler, in order, once per attempt made: a handler that succeeded is called again when
   another failed.
@@ -46,6 +46,8 @@ Controls: `retry_as_failure_buries` (`RetryAt` counted as an attempt buries a wa
 guard gives back the new holder's attempt, and frees the row inside the new holder's lease), `clock_skew_two_holders`
 (a runner's clock 40 ahead takes the row inside the other's lease), `no_lease_two_holders`,
 `reused_id_stale_end_acts` (a later claim under the lost claim's id, and the failure ends the new claim),
+`reused_id_ghost_drops_holder` (the same reuse in the timed model: a third claim takes the row inside the second
+claim's lease, and the ghost list still counts one handler inside its lease),
 `first_error_only_delivers` (mutant O2b of 8.2b2, `errors.Join(errs[:1]...)`: delivered with handler 1 failed; and a
 delivery that stops at the first failure leaves handler 1 uncalled).
 
@@ -68,7 +70,10 @@ The world the Go must make true: `RetryAt` is not an error: it sets `due_at` to 
 only from the runner that holds the claim (`WHERE claimed_by = $me`); the flow's wait handler counts each `RetryAt` as
 a tick on the step row, in the step's transaction, and fails the node at its timeout; the outbox has one row per
 (message, handler); a claim takes a pending row only when `due_at <= now` and a claimed row only
-when `claimed_until <= now`, in one transaction (`FOR UPDATE SKIP LOCKED`); the clocks of the instances agree (or the
+when `claimed_until <= now`, in one transaction (`FOR UPDATE SKIP LOCKED`); a claim that did not commit starts no
+delivery (`lease_exclusive_per_handler`'s claim event is a committed transaction: a handler started on an
+uncommitted claim would run with no lease while another runner claims the row; test
+`TestAClaimThatDidNotCommitStartsNoDelivery`); the clocks of the instances agree (or the
 lease is longer than their drift); G7's orphan discard compares PostgreSQL's `now()` (the transaction's start, earlier
 than the statement, which errs toward keeping the row) with `claimed_until`, written from the claiming runner's Go
 clock, so PostgreSQL's clock is not ahead of a claiming runner's by more than the lease's margin
@@ -441,6 +446,18 @@ takes it at real 30, and two handlers are inside their lease. -/
 theorem clock_skew_two_holders :
     (live (lrun 60 (fun _ => 0) ls0 [.claim 0 0, .claim 1 30])).length = 1 ∧
     (live (lrun 60 (fun r => if r = 1 then 40 else 0) ls0 [.claim 0 0, .claim 1 30])).length = 2 := by
+  decide
+
+/-- Control: "a claim reuses the id of a claim whose lease ended" (lease 60). A claims as `0` at 0; its lease ends and
+B claims at 70, lease to 130. If B reuses the id `0`, A's late failure at 71 matches B's claim and frees the row, the
+ghost list drops B's hold with A's, and C (runner 1) takes the row at 72 while B still runs inside its lease: two
+handlers inside their lease, and `live` counts one. With B's own id `5`, A's failure changes nothing and C's claim is
+refused. -/
+theorem reused_id_ghost_drops_holder :
+    (lrun 60 (fun _ => 0) ls0 [.claim 0 0, .claim 0 70, .stop 0 71 .err, .claim 1 72]).st = .held 1 132 ∧
+      (lrun 60 (fun _ => 0) ls0 [.claim 0 0, .claim 0 70, .stop 0 71 .err, .claim 1 72]).holds = [⟨1, 72, 132⟩] ∧
+      (lrun 60 (fun _ => 0) ls0 [.claim 0 0, .claim 5 70, .stop 0 71 .err, .claim 1 72]).st = .held 5 130 ∧
+      (lrun 60 (fun _ => 0) ls0 [.claim 0 0, .claim 5 70, .stop 0 71 .err, .claim 1 72]).holds = [⟨5, 70, 130⟩] := by
   decide
 
 /-- Control: "no lease": a claim that takes a held row at any time, and two handlers are inside their lease. -/

@@ -32,7 +32,8 @@ Model. Not a parallel of Offboard: its marks, floor and cut laws stay Offboard's
    `revoked`, `expires_at` and `used_at` on the database's) and the records of `session` (`Rec`: id = family, ended,
    `expires_at`). An event is one committed SERIALIZABLE transaction at the database instant `t` (`τ`: the request's
    `z0.At`); `run` is their serial order. A login (one row, its family and record), a refresh (a row of the presented
-   live row's family), a use of a browser session (`used_at` written only if the session is live in the use's own
+   live row's family; both insert a row only under an id no row has, `idFree`: `token.id` is the primary key and a
+   used id aborts the transaction, so the ids stay a key, `Inv.i5`), a use of a browser session (`used_at` written only if the session is live in the use's own
    transaction; `touchCheck := false` is today's separate touch), a revoke of a family (every revoke path), a mark
    (`end_sessions`, a factor reset, a disable: raised to the floor of `identity.mark_floor`, the trigger
    `users_cut_tokens` revoking the rows at or below it; the model raises `sessions_valid_after` for a factor reset too,
@@ -500,6 +501,10 @@ def revokeIf (p : Tk → Bool) (s : St) : St :=
 def newTok (g : Cfg) (t : ℕ) (k : TKind) (a f i : ℕ) (τ e : ℕ) : Tk :=
   ⟨i, k, a, f, τ, false, if k = .browser then browserExp g t t else e, t, t⟩
 
+/-- No row of `token` has the id `i` (`token.id` is the primary key: an insert of a used id fails with 23505 and its
+transaction aborts, so it commits nothing). -/
+def idFree (s : St) (i : ℕ) : Bool := !(s.toks.any (·.id == i))
+
 def loginOk (g : Cfg) (s : St) (a f : ℕ) (τ : ℕ) : Bool :=
   okIssue g s a τ && !(s.toks.any (·.fam == f)) && !(s.recs.any (·.id == f))
 
@@ -559,11 +564,11 @@ inductive Ev
 
 def act (g : Cfg) (s : St) (t : ℕ) : Ev → St
   | .login k a f i τ e =>
-    if loginOk g s a f τ then
+    if loginOk g s a f τ && idFree s i then
       { s with toks := s.toks ++ [newTok g t k a f i τ e], recs := s.recs ++ [{ id := f, user := a, browser := k == .browser }] } else s
   | .rotate j i τ e =>
     match s.toks.find? (·.id == j) with
-    | some x => if rotOk g s t τ x then
+    | some x => if rotOk g s t τ x && idFree s i then
         { s with toks := (revokeIf (·.id == j) s).toks ++ [⟨i, .refresh, x.user, x.fam, τ, false, e, x.auth, t⟩] }
       else s
     | none => s
@@ -726,8 +731,10 @@ structure Inv (s : St) : Prop extends Pre s where
   last use. -/
   i4 : ∀ r ∈ s.recs, r.del = false →
     hasUnrev s.toks r.id = true ∧ r.exp = famExp s.toks r.id ∧ r.used = famUsed s.toks r.id
+  /-- Token ids are a key (`token.id`, the primary key): a login and a rotation insert only an unused id. -/
+  i5 : (s.toks.map (·.id)).Nodup
 
-theorem settle_inv {s : St} (h : Pre s) : Inv (settle s) where
+theorem settle_pre {s : St} (h : Pre s) : Pre (settle s) where
   i1 := h.i1
   i2 := by
     intro x hx
@@ -744,6 +751,10 @@ theorem settle_inv {s : St} (h : Pre s) : Inv (settle s) where
     · by_cases h2 : hasUnrev s.toks r.id = true
       · simp [h1, h2] at hd
       · exact hasUnrev_false.1 (by simpa using h2) x hx hf
+
+theorem settle_inv {s : St} (h : Pre s) (hn : (s.toks.map (·.id)).Nodup) : Inv (settle s) where
+  toPre := settle_pre h
+  i5 := hn
   i4 := by
     intro r' hr' hd
     obtain ⟨r, hr, rfl⟩ := List.mem_map.1 hr'
@@ -791,7 +802,7 @@ theorem pre_act {g : Cfg} (hg : Sound g) {s : St} (h : Pre s) (t : ℕ) : ∀ e,
     split_ifs with hok
     · simp only [loginOk, okIssue, hg.2.2, Bool.not_true, Bool.false_or, Bool.and_eq_true,
         Bool.not_eq_true', List.any_eq_false, beq_iff_eq] at hok
-      obtain ⟨⟨⟨hca, hab⟩, hnt⟩, hnr⟩ := hok
+      obtain ⟨⟨⟨⟨hca, hab⟩, hnt⟩, hnr⟩, -⟩ := hok
       refine ⟨?_, ?_, ?_⟩
       · intro x hx hrv
         rcases List.mem_append.1 hx with hx | hx
@@ -815,6 +826,7 @@ theorem pre_act {g : Cfg} (hg : Sound g) {s : St} (h : Pre s) (t : ℕ) : ∀ e,
     · rename_i x hfx
       split_ifs with hok
       · simp only [rotOk, okIssue, hg.2.2, Bool.not_true, Bool.false_or, Bool.and_eq_true] at hok
+        replace hok := hok.1
         have hx := find_mem hfx
         have hxr : x.revoked = false := (live_iff.1 hok.1.2).1
         have h' : Pre (revokeIf (·.id == j) s) := pre_frame h rfl rfl revokeIf_frame
@@ -901,7 +913,7 @@ theorem pre_act {g : Cfg} (hg : Sound g) {s : St} (h : Pre s) (t : ℕ) : ∀ e,
           simp [hra] at hf; exact hf.symm
         · exact h.i3 r hr (by simpa [hra] using hd) y hy (by simpa [hra] using hf)
       · rfl
-  | .settleLater => (settle_inv h).toPre
+  | .settleLater => settle_pre h
   | .prune idle => by
     simp only [act]
     refine ⟨?_, ?_, ?_⟩
@@ -947,15 +959,65 @@ theorem pre_act {g : Cfg} (hg : Sound g) {s : St} (h : Pre s) (t : ℕ) : ∀ e,
       · rfl
   | .cascade p => by rw [act_cascade]; exact pre_frame h rfl rfl revokeIf_frame
 
+theorem revokeIf_ids (p : Tk → Bool) (s : St) : (revokeIf p s).toks.map (·.id) = s.toks.map (·.id) := by
+  simp only [revokeIf, List.map_map]
+  congr 1; funext x; simp only [Function.comp_apply]; split_ifs <;> rfl
+
+theorem ids_snoc {s : St} {i : ℕ} (hn : (s.toks.map (·.id)).Nodup) (hf : idFree s i = true) {ts : List Tk}
+    (hts : ts.map (·.id) = s.toks.map (·.id)) {y : Tk} (hy : y.id = i) : ((ts ++ [y]).map (·.id)).Nodup := by
+  rw [List.map_append, hts]
+  refine List.nodup_append.2 ⟨hn, List.nodup_singleton _, ?_⟩
+  intro a ha b hb
+  simp only [List.map_cons, List.map_nil, List.mem_singleton] at hb
+  subst hb
+  rintro rfl
+  obtain ⟨x, hx, he⟩ := List.mem_map.1 ha
+  simp only [idFree, Bool.not_eq_true', List.any_eq_false, beq_iff_eq] at hf
+  exact hf x hx (he.trans hy)
+
+/-- Token ids stay a key: a login and a rotation insert an id only when no row has it (`idFree`); every other event
+keeps the ids. -/
+theorem ids_act (g : Cfg) {s : St} (hn : (s.toks.map (·.id)).Nodup) (t : ℕ) :
+    ∀ e, ((act g s t e).toks.map (·.id)).Nodup
+  | .login k a f i τ e => by
+    simp only [act]
+    split_ifs with hok
+    · exact ids_snoc hn (Bool.and_eq_true _ _ ▸ hok).2 rfl rfl
+    · exact hn
+  | .rotate j i τ e => by
+    simp only [act]
+    split
+    · split_ifs with hok
+      · exact ids_snoc hn (Bool.and_eq_true _ _ ▸ hok).2 (revokeIf_ids _ _) rfl
+      · exact hn
+    · exact hn
+  | .touch j => by
+    simp only [act]
+    split
+    · split_ifs
+      · simp only [List.map_map]
+        convert hn using 1
+        congr 1; funext x; simp only [Function.comp_apply, touchTok]; split_ifs <;> rfl
+      · exact hn
+    · exact hn
+  | .revoke f => by simp only [act]; rw [revokeIf_ids]; exact hn
+  | .mark a d => by simp only [act]; rw [revokeIf_ids, setUser_toks]; exact hn
+  | .enable a => by simp only [act, setUser_toks]; exact hn
+  | .udel a => by simp only [act]; rw [revokeIf_ids, setUser_toks]; exact hn
+  | .settleLater => by simp only [act]; exact hn
+  | .prune idle => by simp only [act]; rw [revokeIf_ids]; exact hn
+  | .recDel f => by simp only [act]; rw [revokeIf_ids]; exact hn
+  | .cascade p => by simp only [act]; rw [revokeIf_ids]; exact hn
+
 theorem inv_step {g : Cfg} (hg : Sound g) {s : St} (h : Inv s) (te : ℕ × Ev) : Inv (step g s te) := by
-  unfold step; rw [post_sound hg]; exact settle_inv (pre_act hg h.toPre te.1 te.2)
+  unfold step; rw [post_sound hg]; exact settle_inv (pre_act hg h.toPre te.1 te.2) (ids_act g h.i5 te.1 te.2)
 
 theorem inv_run {g : Cfg} (hg : Sound g) : ∀ {s : St}, Inv s → ∀ es, Inv (run g s es)
   | _, h, [] => h
   | _, h, te :: es => inv_run hg (inv_step hg h te) es
 
 theorem inv_empty (users : ℕ → U) : Inv ⟨users, [], []⟩ :=
-  ⟨⟨by simp, by simp, by simp⟩, by simp⟩
+  ⟨⟨by simp, by simp, by simp⟩, by simp, by simp⟩
 
 /-- The shape of the families: a browser family has one row, and a record says whether its family is a browser's. -/
 structure Shape (s : St) : Prop where
@@ -1002,7 +1064,7 @@ theorem shape_act {g : Cfg} {s : St} (h : Shape s) (t : ℕ) : ∀ e, Shape (act
     simp only [act]
     split_ifs with hok
     · simp only [loginOk, Bool.and_eq_true, Bool.not_eq_true', List.any_eq_false, beq_iff_eq] at hok
-      obtain ⟨⟨-, hnt⟩, hnr⟩ := hok
+      obtain ⟨⟨⟨-, hnt⟩, hnr⟩, -⟩ := hok
       constructor
       · intro x hx y hy hf hk
         rcases List.mem_append.1 hx with hx | hx <;> rcases List.mem_append.1 hy with hy | hy
@@ -1024,7 +1086,7 @@ theorem shape_act {g : Cfg} {s : St} (h : Shape s) (t : ℕ) : ∀ e, Shape (act
       split_ifs with hok
       · have hx := find_mem hfx
         have hkx : x.kind = .refresh := by
-          simp only [rotOk, Bool.and_eq_true, beq_iff_eq] at hok; exact hok.1.1
+          simp only [rotOk, Bool.and_eq_true, beq_iff_eq] at hok; exact hok.1.1.1
         have h' := shape_revokeIf (p := (·.id == j)) h
         constructor
         · intro y hy z hz hf hk
@@ -1181,7 +1243,7 @@ theorem dead_act {g : Cfg} {f : ℕ} {s : St} (h : Dead f s) (t : ℕ) : ∀ e, 
     split_ifs with hok
     · simp only [loginOk, Bool.and_eq_true, Bool.not_eq_true', List.any_eq_false, beq_iff_eq] at hok
       have hne : f' ≠ f := by
-        rintro rfl; obtain ⟨x, hx, hf⟩ := h.1; exact hok.1.2 x hx hf
+        rintro rfl; obtain ⟨x, hx, hf⟩ := h.1; exact hok.1.1.2 x hx hf
       refine ⟨?_, ?_, ?_⟩
       · obtain ⟨x, hx, hf⟩ := h.1; exact ⟨x, List.mem_append_left _ hx, hf⟩
       · intro x hx hf
@@ -1199,7 +1261,7 @@ theorem dead_act {g : Cfg} {f : ℕ} {s : St} (h : Dead f s) (t : ℕ) : ∀ e, 
     · rename_i x hfx
       split_ifs with hok
       · have hxr : x.revoked = false := by
-          simp only [rotOk, Bool.and_eq_true] at hok; exact (live_iff.1 hok.1.2).1
+          simp only [rotOk, Bool.and_eq_true] at hok; exact (live_iff.1 hok.1.1.2).1
         have hne : x.fam ≠ f := fun hf => by simp [h.2.1 x (find_mem hfx) hf] at hxr
         have h' := dead_revokeIf (s := s) (p := (·.id == j)) h.1 (fun y hy hf => Or.inl (h.2.1 y hy hf))
         refine ⟨?_, ?_, h.2.2⟩
@@ -1785,14 +1847,14 @@ theorem recDel_ends_family {g : Cfg} (hg : Sound g) (s : St) (t : ℕ) (f : ℕ)
 by its id after the commit, the presented row is ended (`deleted_at`); the new row is in the store, live-born in the
 presented row's family; and a second rotation of `j`, at any instant and with any new row, writes nothing. -/
 theorem rotate_ends_presented {g : Cfg} {s : St} {t τ e j i : ℕ} {x : Tk}
-    (hx : s.toks.find? (·.id == j) = some x) (hok : rotOk g s t τ x = true) :
+    (hx : s.toks.find? (·.id == j) = some x) (hok : rotOk g s t τ x = true) (hi : idFree s i = true) :
     (act g s t (.rotate j i τ e)).toks.find? (·.id == j) = some { x with revoked := true } ∧
     (⟨i, .refresh, x.user, x.fam, τ, false, e, x.auth, t⟩ : Tk) ∈ (act g s t (.rotate j i τ e)).toks ∧
     ∀ t' τ' e' i', act g (act g s t (.rotate j i τ e)) t' (.rotate j i' τ' e') = act g s t (.rotate j i τ e) := by
   have hj : (x.id == j) = true := by have h0 := List.find?_some hx; simpa using h0
   have ha : act g s t (.rotate j i τ e) = { s with toks := (revokeIf (·.id == j) s).toks ++
       [⟨i, .refresh, x.user, x.fam, τ, false, e, x.auth, t⟩] } := by
-    simp [act, hx, hok]
+    simp [act, hx, hok, hi]
   have hf : ((revokeIf (·.id == j) s).toks).find? (·.id == j) = some { x with revoked := true } := by
     have hc : ∀ y : Tk, ((if (y.id == j) = true then { y with revoked := true } else y).id == j) = (y.id == j) := by
       intro y; by_cases h : (y.id == j) = true <;> simp [h]

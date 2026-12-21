@@ -63,10 +63,11 @@ Laws.
 
 Non-vacuity: `david_anna` (every cell, over `tA`, on the key path and the consent path:
 the delegated rows are the direct rows cut by A's scopes; the standing bot answers David and Anna alike), `blind_tA`
-(`via_eq_meet` applies to it, under any two stores),
+(`via_eq_meet` applies to it, under any two stores), `blind_with_exists` (a table with an `exists` cell, a membership
+count on `$actor.id`, is `Blind`, and `via_eq_meet` decides it both ways),
 `ex_safe_strict` (a `safe`, not blind, table: `DAnti` holds by `anti_of_safe`, and through A David reads less than
 directly), `ex_deputy`, `ex_no_write_down`, `ex_team_read` (a comment read by team membership through an `exists`,
-and updated by F along a chain).
+and updated by F along a chain; the update-only write row makes the update carry the run).
 
 Controls: `kind_allow_widens` (probe B: an allow row on `$request.kind eq agent` lets David's agent read Anna's payslip,
 which David cannot; so the table is not `DAnti`), `person_deny_escapes` (a deny row on `$request.kind eq person` refuses
@@ -613,7 +614,13 @@ def chk (sA : List V) : ScopeCheck.Principal V := ⟨sA, true⟩
 /-- Non-vacuity, every cell, on both delegated paths: David reads the ledger and his own
 slip; Anna her own and David's. Through A (an agent key, or a consent token to A) with both scopes each gets exactly
 their own answers; with A's scopes `{ledger:read}` David keeps the ledger and loses his slip (`insufficient`), Anna
-keeps nothing; the standing bot answers David and Anna alike, and hands Anna the ledger. -/
+keeps nothing; the standing bot answers David and Anna alike, and hands Anna the ledger.
+
+Where Go answers differently: Go checks the token's scopes on the filter, before it reads the row
+(`ScopeRefusal.get_refusal_uniform`: a get whose rule asks for a scope the token lacks answers the one 403 for every
+id and state). So the two `.deny` cells of David through A with `{ledger:read}` on Anna's slip (the key path and the
+consent path) read `403 insufficient_scope` naming the payslip read scope in Go, as an absent slip does; the model orders the
+table before the scope check, and its `.deny` and Go's `insufficient_scope` are both a refusal. -/
 theorem david_anna :
     -- David and Anna directly
     (decQ tA getQ (person david) login (1, recL) = .allow ∧ decQ tA getQ (person david) login (2, slip anna) = .deny ∧
@@ -802,29 +809,54 @@ theorem ex_no_write_down :
   decide
 
 /-- Comments read by a TEAM: the read row's only discriminating cell is an `exists` (a membership count on `$actor.id`,
-field 7); finbot creates and updates them. -/
+field 7); finbot may only update them (the write row is update-only, so the run is allowed through the update). -/
 def sUpd : V := sPatch
 def cmTeamT : Table :=
-  { res := 5, rows := [{ cells := [(cAct, .isIn [sCreate, sUpd]), (cWho, .eq (.lit finbot))], eff := .allow },
+  { res := 5, rows := [{ cells := [(cAct, .eq (.lit sUpd)), (cWho, .eq (.lit finbot))], eff := .allow },
     { cells := [(cAct, .eq (.lit sGet)), (cEx, .eq (.lit (.int 1)))], eff := .allow }] }
 /-- The membership count answers per principal: Anna and finbot are in the team, Ivan is not. -/
 def exTeam (q : Prin) : Ex := fun f _ => decide (f = 7) && decide (q.id = some anna ∨ q.id = some finbot)
 def updQ : Req := { f := fun i => if i = 0 then some sUpd else none }
-def wTeam : World := ⟨catS, [poT, cmTeamT], exTeam, [], getQ, [createQ, updQ], fun _ => recL⟩
+/-- The team world with the write requests `ws`. -/
+def wTeamW (ws : List Req) : World := ⟨catS, [poT, cmTeamT], exTeam, [], getQ, ws, fun _ => recL⟩
+def wTeam : World := wTeamW [createQ, updQ]
 /-- finbot reads purchase order 1 and writes comment 1; then reads the comment and the order again and UPDATES the
 comment. -/
 def runTeam : List Step := [⟨[(4, 1)], (5, 1)⟩, ⟨[(5, 1), (4, 1)], (5, 1)⟩]
 
 /-- Non-vacuity of `standing_no_write_down` for a team read by membership and an update: no
 write down holds and the run is one z0 allows; Anna (in the team) reads the comment and the order that flows into its
-update along the chain; Ivan (not in the team) reads neither. -/
+update along the chain; Ivan (not in the team) reads neither. The update carries the run: with the create alone in
+`writes` the comment's update-only row allows no write, and the run is not `Ok`. -/
 theorem ex_team_read :
     NoWriteDown wTeam.Rd wTeam.Wr pop db finbotP ∧ Ok wTeam.Rd wTeam.Wr db finbotP runTeam ∧
     Flows runTeam (4, 1) 1 ∧ wTeam.Rd (person anna) (5, 1) ∧ wTeam.Rd (person anna) (4, 1) ∧
-    ¬ wTeam.Rd (person ivan) (5, 1) ∧ ¬ wTeam.Rd (person ivan) (4, 1) := by
+    ¬ wTeam.Rd (person ivan) (5, 1) ∧ ¬ wTeam.Rd (person ivan) (4, 1) ∧
+    ¬ Ok (wTeamW [createQ]).Rd (wTeamW [createQ]).Wr db finbotP runTeam := by
   have h0 : Flows runTeam (4, 1) 0 := .read (s := ⟨[(4, 1)], (5, 1)⟩) rfl (by simp)
   have h1 : Flows runTeam (4, 1) 1 :=
     .chain (s := ⟨[(5, 1), (4, 1)], (5, 1)⟩) (s' := ⟨[(4, 1)], (5, 1)⟩) (by decide) rfl rfl (by simp) h0
-  exact ⟨by decide, by decide, h1, by decide, by decide, by decide, by decide⟩
+  exact ⟨by decide, by decide, h1, by decide, by decide, by decide, by decide, by decide⟩
+
+/-- Non-vacuity of `Blind` with an `exists` cell (the common case, a membership count on `$actor.id`): the table `tX`
+has an `exists` cell, and under the membership store answered for Anna (the same actor directly and through A, so the
+same answer) it is `Blind`. `via_eq_meet` then decides it both ways: Anna through A on the consent path reads David's
+slip with both scopes, and is cut with `{ledger:read}` alone. -/
+theorem blind_with_exists :
+    Blind [] [tX] 2 (exTeam (person anna)) (exTeam (person anna)) ∧ ¬ NoExCell [tX] 2 ∧
+    ScopeCheck.answer (fun _ => true)
+        (fun (_ : Unit) => ans {} catS [tX] 2 (exTeam (person anna)) (lower [] getQ (viaC (person anna) both)) (slip david))
+        (fun _ => [payslipRead]) (some ⟨both, true⟩) () = .allow ∧
+    ¬ ScopeCheck.answer (fun _ => true)
+        (fun (_ : Unit) => ans {} catS [tX] 2 (exTeam (person anna))
+          (lower [] getQ (viaC (person anna) [ledgerRead])) (slip david))
+        (fun _ => [payslipRead]) (some ⟨[ledgerRead], true⟩) () = .allow := by
+  have hB : Blind [] [tX] 2 (exTeam (person anna)) (exTeam (person anna)) := ⟨by decide, exAlike_self _ _ _⟩
+  refine ⟨hB, by decide, ?_, fun h => ?_⟩
+  · exact (via_eq_meet [] [] catS [tX] 2 _ _ (fun _ => getQ) (fun _ => getQ) (person anna) agentA .agent tAccess both
+      (slip david) () ⟨fun _ _ => rfl, rfl, rfl⟩ hB (fun _ => true) (fun _ => [payslipRead])).2 ⟨by decide, by decide⟩
+  · have := ((via_eq_meet [] [] catS [tX] 2 _ _ (fun _ => getQ) (fun _ => getQ) (person anna) agentA .agent tAccess
+      [ledgerRead] (slip david) () ⟨fun _ _ => rfl, rfl, rfl⟩ hB (fun _ => true) (fun _ => [payslipRead])).1 h).2
+    exact absurd (this payslipRead (by simp)) (by decide)
 
 end Z0laws.Delegation

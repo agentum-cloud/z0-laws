@@ -36,11 +36,12 @@ Laws (per principal `p`: z0's sweeps are per user, and plain changes to others a
   writer that takes `p`'s allowance away is a sweep whose scope holds `p` (`Covered`: issues of anyone, sweeps of any
   scope, plain changes that leave `p` allowed), no live family of `p` is refused by the table in force.
 - `sweep_keeps_allowed`: a sweep ends only families of its scope that the new table does not allow.
-- `ends_keep_cut`: ends at ANY places of a history keep the law as soon as the history without them is
+- `ends_keep_cut`: ends at ANY serial places of a history keep the law as soon as the history without them is
   `Covered`. Every placement gives a state `Below` the history without ends (`below_run`: the same table, the same
-  families at the same places, each at most as live) and the invariant is closed downward (`invP_below`). So an end
-  needs no serial place: a one-row conditional `UPDATE` at READ COMMITTED, which SSI does not track, keeps the law.
-  Non-vacuity `end_story`.
+  families at the same places, each at most as live) and the invariant is closed downward (`invP_below`).
+  Non-vacuity `end_story`. `rc_ends_keep_cut` is the READ COMMITTED form: every state `Below` the state of the
+  SERIALIZABLE writers' own `Covered` history keeps the law, so an end needs no serial place: a one-row conditional
+  `UPDATE` at READ COMMITTED, which SSI does not track, keeps the law. Witness and control `rc_end_witness`.
 - `change_around_ask_is_serial`: a writer that reads no family is no race wherever the ask read: an ask that read
   after any prefix of such writers and before the rest gives the history "the prefix, the issue asked in its
   transaction, the rest". With the ask in the issuing transaction, SERIALIZABLE orders the issue before every such
@@ -118,7 +119,7 @@ The world the Go must make true (the Go test list):
    `session` table, and an app's sweep written so would not be covered). Test: the race of Go-must 4 run with z0's own
    sweeping writers (the user's delete, `end_credentials`), not only the hand-written SQL.
    A writer that ONLY ends families (an end, `stop`: a logout, the end of one token or of one family by its id) needs
-   no isolation level for this law (`ends_keep_cut`); other laws may still bind it (`/revoke` ends a family that a
+   no isolation level for this law (`rc_ends_keep_cut`); other laws may still bind it (`/revoke` ends a family that a
    rotation can add to concurrently: `Tokens.rc_family_end_misses_successor` keeps it SERIALIZABLE). A logout at READ
    COMMITTED is such an end: `endBrowserSQL` reads and writes only its own token row by digest, and the
    deferred `session_settle` reads only the rows of its own record (a browser record is named by its one token,
@@ -555,12 +556,36 @@ theorem invP_below {tbl : D → P → Option Bool} {p : P} {s t : St D P} (h : B
   obtain ⟨g, hg, hpg, hlg⟩ := forall₂_exists h.2 hf
   rw [h.1]; exact ht g hg (hpg.symm.trans hfp) (hlg hl)
 
-/-- **ends_keep_cut** (a logout or any end at READ COMMITTED). Whatever ends run, at any places of a
-history, the law holds when the history without them is `Covered`: an end needs neither SERIALIZABLE nor a place in
-the serial order for this law. -/
+/-- **ends_keep_cut** (the serial form). Whatever ends run, at any serial places of a history, the law holds when
+the history without them is `Covered`. Its statement is still about one serial `run`; the READ COMMITTED content is
+`rc_ends_keep_cut`. -/
 theorem ends_keep_cut (tbl : D → P → Option Bool) (p : P) (es : List (Ev D P)) (s : St D P) (hs : InvP tbl p s)
     (hc : Covered tbl p s (es.filter fun e => !e.isStop)) : InvP tbl p (run tbl s es) :=
   invP_below (below_run tbl es s s ⟨rfl, leF_refl s.fams⟩) (asked_keeps_cut tbl p _ s hs hc)
+
+/-- **rc_ends_keep_cut** (a logout or any end at READ COMMITTED). Take the SERIALIZABLE writers alone, a `Covered`
+serial history `es` of them. An end at READ COMMITTED takes part in no SSI, so it has no place in their serial order,
+and a SERIALIZABLE writer may read a snapshot with or without it. Whatever the ends did, the state the database reaches
+is `Below` the state of `es` alone (the same table, the same families at the same places, each at most as live): an end
+only ends families, and no SERIALIZABLE command's effect depends on a family's liveness (`below_step`: an issue reads
+the table, a sweep only ends). Every such state keeps the law. -/
+theorem rc_ends_keep_cut (tbl : D → P → Option Bool) (p : P) (es : List (Ev D P)) (s : St D P) (hs : InvP tbl p s)
+    (hc : Covered tbl p s es) {u : St D P} (hu : Below u (run tbl s es)) : InvP tbl p u :=
+  invP_below hu (asked_keeps_cut tbl p es s hs hc)
+
+/-- Non-vacuity of `rc_ends_keep_cut`: the one family of an issue ended by an end the serial history does not contain
+is `Below` that history's state, and the law holds there. Control: `Below` is needed, since a state with the family
+live under a table that refuses it (the same families, not `Below` the history's) breaks the law. -/
+theorem rc_end_witness :
+    Below (⟨true, [⟨(), false⟩]⟩ : St Bool Unit) (run tblM ⟨true, []⟩ [.issue ()]) ∧
+      InvP tblM () (⟨true, [⟨(), false⟩]⟩ : St Bool Unit) ∧
+      ¬ InvP tblM () (⟨false, [⟨(), true⟩]⟩ : St Bool Unit) := by
+  have hb : Below (⟨true, [⟨(), false⟩]⟩ : St Bool Unit) (run tblM ⟨true, []⟩ [.issue ()]) :=
+    ⟨rfl, .cons ⟨rfl, fun h => by simp at h⟩ .nil⟩
+  refine ⟨hb, rc_ends_keep_cut tblM () _ _ (by intro f hf; simp at hf) (by simp [Covered, Safe]) hb, ?_⟩
+  intro h
+  have := h ⟨(), true⟩ (by simp) rfl rfl
+  simp [tblM] at this
 
 /-- **end_story** (non-vacuity). Two families of one user; a point end of the first (its place `0`) ends it alone; a
 sweep later ends the other; ends placed before, between and after the sweep all keep the law, and so does a history

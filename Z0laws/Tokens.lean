@@ -1909,8 +1909,13 @@ rotation of `2` (successor `3`) commits while the READ COMMITTED revoke waits on
 `2` (already ended) and never sees `3`, which stays live after a revoke that answered 200; that is
 `revocation_monotone`'s conclusion broken ("after the revoke of a token of F, no row of F verifies"). The SERIALIZABLE
 revoke's retry reads after the rotation and ends every row. So `/revoke`'s hit keeps SERIALIZABLE (Go-must: "EACH of
-refresh, mint, revoke, reset and change is ONE SERIALIZABLE transaction"); keeping it at READ COMMITTED would need the
-rotation and the revoke to take one advisory lock per family. -/
+refresh, mint, revoke, reset and change is ONE SERIALIZABLE transaction").
+
+What it refutes is the ONE-statement revoke at READ COMMITTED, nothing more. It does not show that READ COMMITTED
+would need a lock per family: a second family `UPDATE` in the same READ COMMITTED transaction takes a new snapshot
+after the first one waited for the rotation's commit, so it sees and ends the successor; that cheaper alternative is
+not modelled here, and SERIALIZABLE is kept because it is the form the laws are proved under, not because the
+alternative fails. The control is a list model of the two statements (`rcEndFam`, `rotFam`), not a run of `step`. -/
 theorem rc_family_end_misses_successor :
     rcEndFam [1, 2] (rotFam 2 3 [(1, false), (2, false)]) = [(1, true), (2, true), (3, false)] ∧
     rcEndFam [1, 2, 3] (rotFam 2 3 [(1, false), (2, false)]) = [(1, true), (2, true), (3, true)] := by

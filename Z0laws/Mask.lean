@@ -40,8 +40,9 @@ hypothesis of the law asks the mask to agree); the count and the links of a list
 (the `fields` output on writes: a write that changes a field outside it is 403, not here).
 
 The world the Go must make true: one mask for every read path; SQL projects `CASE WHEN <the rows that show f> THEN f END`
-BEFORE the filter, the sort and the cursor are applied, and memstore reads the same masked record; a comparison with
-an empty field is not TRUE (the record is not listed); the sort puts empty first (the order `okey`) and breaks ties by
+BEFORE the filter, the sort and the cursor are applied; a filter is judged on the masked record, so a comparison with
+an empty field is not TRUE (the record is not listed), and a filter that is TRUE on an empty field (is null, the `_ne`
+of a value) lists every record that hides the field; the sort puts empty first (the order `okey`) and breaks ties by
 id; the cursor is built from the masked values of the last item; an `expand` resolves the edge from the masked record
 and reads the target through its own table; a masked field is absent from the body.
 -/

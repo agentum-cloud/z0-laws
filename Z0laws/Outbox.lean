@@ -103,7 +103,9 @@ write, covered by the laws of `Policy.lean` and the idempotency law, not by this
 is refused when the app starts (`New` returns an error), so `S` here is any set of resource numbers; a resource is a
 number, its name is not modelled.
 Simplified: this is the law of an app with a handler (z0 without a handler writes no message at all); a failure sets only a later due time, z0's back-off (attempts^4) is not modelled, nor the jitter (± 10 %):
-`fail r now` leaves the row due at any time the Go picks, so no law reads the back-off instant; a `RetryAt`'s time is
+the untimed `fail r now` leaves the row due at any time the Go picks, so no law here reads the back-off instant; the
+timed `Runner.lstep` frees a failed row at `now`, the earliest instant, and its invariant (`Runner.LInv`, whose `free`
+holds for every due `d`) reads no due time of a free row; a `RetryAt`'s time is
 exact (`Runner.retry_at_never_buries`) and takes no jitter; `ver`
 is whatever the command carries, not tied to the record.
 
@@ -1448,8 +1450,8 @@ theorem purge_any_loses :
 `N = 3` from the reachable `db1`: worker A of runner `0` claims message `0`; its lease ends and worker B of the same
 runner `0` claims it (attempt 2); A's late failure matches `claimed_by = 0` and sets the row pending while B still runs
 the handler, so a third claimer may take it. With an id per claim (B is `5`) A's failure matches nothing and B keeps
-the row. The model's runner `r` is one claim: the Go must match an end and an extend on the claim (runner and
-`attempts`), or give each worker its own id. -/
+the row. The model's runner `r` is one claim: the Go gives each claim its own id (`claimed_by`, never reused, never a
+slot or runner number) and matches an end and an extend on it. -/
 theorem shared_runner_stale_fail :
     (([.run 0 (.claim 0 0), .run 0 (.claim 0 0), .run 0 (.fail 0 0)].foldl (sstep ∅ (next 3)) db1).ob 0).map Row.st =
       some (.pending 2 1) ∧

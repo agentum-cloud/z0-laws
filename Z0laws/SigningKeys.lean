@@ -73,8 +73,12 @@ The world the Go must make true (P3's tests):
 - [ ] rotate is ONE transaction: the retire step queued through `z0.WriterFrom(ctx)` commits with the move or not at all;
   core judges that step by the rows as `retire` with `Outer` = the rotate (`runQueue`); the Hook refuses a `retire`
   with no rotate `Outer`;
-- [ ] create and `AddNextKey` set `not_before` = max (`t` + `jwks_max_age` read now) `H`; `H` is kept monotone and
-  raised to `L + v` in the transaction that changes `jwks_max_age` at `L` from `v`; rotate compares the stored
+- [ ] create and `AddNextKey` set `not_before` = max (`t` + `jwks_max_age` read now) `H`; `H` is kept monotone. The
+  setting's own transaction writes no horizon: the one writer of `H` is `horizon`, run first in the transaction of
+  each JWKS fetch, of `addNextKey` and of `rotateKey`, and it raises `H` to the later of itself and `now()` plus the
+  value last seen when the value it sees differs. The model's change at `L` from `v` is that first sight of the new
+  value (its `L` is no earlier than the setting's commit, and every answer that announced `v` came before it, because
+  each answer runs `horizon` first), so `H` ≥ `L + v` as the model asks; rotate compares the stored
   `not_before` with `Request.At` (the API) or `now()` (the operator), never with a max-age read at the rotate; rotate
   reads `identity.keys.retired_window` once;
 - [ ] the JWKS response announces `Cache-Control: max-age` = the `jwks_max_age` in force when served, never more (no
@@ -88,6 +92,14 @@ The world the Go must make true (P3's tests):
   it, and a key, once committed, is listed by every later snapshot until its `retire_at`. Test: a fetch whose stored
   value equals the setting writes no row and takes no SIRead lock (`pg_locks`); after a change of the setting the next
   fetch writes the horizon;
+- [ ] the `REPEATABLE READ READ ONLY` fetch is sound only because every transaction that writes `signing_horizon` is
+  SERIALIZABLE and reads, before it writes, the key rows a fetch lists, and every key insert or rotate (`POST
+  /signing_keys`, `addNextKey`, `firstKey`, `rotateKey`) reads `signing_horizon` in its own transaction (the trigger
+  of `signing_keys`). A writer of the horizon that read no key could commit before a create that read the old
+  horizon, and a read-only fetch between their commits would announce the new value without listing the key, against
+  `signs_after_published` (the read-only anomaly). Tests: every writer of the horizon is SERIALIZABLE and reads the
+  keys (`TestEveryWriterOfTheHorizonIsSerializableAndReadsTheKeys`); a create held after its horizon read while a
+  horizon-writing fetch commits gives one 40001;
 - [ ] the API refuses a request `retire` with no rotate `Outer`, a PATCH of any member, and a delete; no path sets
   `deleted_at` of a key and no path runs a hard `DELETE` of a key row (`signing_key_life` guards INSERT and UPDATE, and
   `signing_key_kept`, `BEFORE DELETE`, runs it on a `DELETE`, which it refuses: `identity.sql`; closed. A

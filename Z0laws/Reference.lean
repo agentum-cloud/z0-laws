@@ -2146,6 +2146,7 @@ insert first, is the cascade's: the parent's delete then ends the new row with t
 
 Law `deleted_stays_deleted` (the restore-off mark): every command but a restore of `i` leaves a deleted
 record `i` deleted or erased. A resource with no restore operation is never live again once deleted. Controls
+`restore_undeletes` (the excluded command: a restore of a deleted record makes it live under every check set),
 `drop_restore_check` (a restore without check A) and, in the identity laws, `Tokens.restore_breaks_revocation`.
 -/
 
@@ -2225,6 +2226,14 @@ theorem deleted_stays_deleted {ch : Checks} {s s' : St} {c : Cmd} {i : Id} {r : 
     by_cases hS : i ∈ S
     · exact .inl (by simp [wipe, hS])
     · exact .inr ⟨r, by simp [wipe, hS, hi], hl⟩
+
+/-- Control (`restore_undeletes`, of `deleted_stays_deleted`'s exclusion `c ≠ .restore i`): the one excluded command, a
+restore of a deleted record with no parent, makes it live again under every check set, so a resource is kept deleted
+only by having no restore operation. -/
+theorem restore_undeletes (ch : Checks) (s : St) (h : s 5 = some ⟨false, []⟩) :
+    step ch s (.restore 5) = .ok (Function.update s 5 (some ⟨true, []⟩)) := by
+  simp only [step, h]
+  rw [if_pos ⟨rfl, fun _ t ht _ => by simp at ht⟩]
 
 /-! ## An update reads the targets it names
 

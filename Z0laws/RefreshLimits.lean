@@ -158,7 +158,7 @@ theorem act_base (g : Cfg) (s : St) (t : ℕ) (e : Ev) (he : isRot e = false) :
       simp only [List.mem_singleton] at hy
       subst hy
       simp only [loginOk, Bool.and_eq_true, Bool.not_eq_true', List.any_eq_false, beq_iff_eq] at h
-      exact h.1.2 x hx (by simpa [newTok] using hxy)
+      exact h.1.1.2 x hx (by simpa [newTok] using hxy)
     · exact ⟨id, [], keeps_id, by simp, by simp, by simp⟩
   | rotate j i τ e => simp [isRot] at he
   | touch j =>
@@ -188,9 +188,9 @@ theorem act_rotate (g : Cfg) (s : St) (t j i τ e : ℕ) (x : Tk) (hx : s.toks.f
   · rename_i h
     right
     simp only [rotOk, Bool.and_eq_true, beq_iff_eq] at h
-    obtain ⟨hr, -, -, -, -⟩ := live_iff.1 h.1.2
-    have he := (live_iff.1 h.1.2).2.1
-    exact ⟨find_mem hx, h.1.1, hr, he, by rw [revokeIf_toks]⟩
+    obtain ⟨hr, -, -, -, -⟩ := live_iff.1 h.1.1.2
+    have he := (live_iff.1 h.1.1.2).2.1
+    exact ⟨find_mem hx, h.1.1.1, hr, he, by rw [revokeIf_toks]⟩
   · left; rfl
 
 /-- The rows of family `f` among `l`. -/

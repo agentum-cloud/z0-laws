@@ -62,8 +62,9 @@ Laws.
 - `refresh_survives_end` (M-A): with a live refresh row, a refresh issues its ID token whether or not its session
   ended. `refresh_after_end_no_sid`: after the end the token has no `sid`, nothing is appended and no row is written.
   `refresh_appends_nothing`: a refresh never appends to `clients`; `refresh_writes_no_row`: it writes no delivery row
-  (`ended_rotate`: its rotation ends no session; control `dup_id_rotation_ends`). `refresh_rotates`: an accepted refresh is the trace's rotation of its
-  row, so the same row presented again is refused and changes nothing. `mark_revokes_all`, `refresh_refused_after_mark`: a
+  (`ended_rotate`: its rotation ends no session; controls `dup_id_rotation_ends`, `rotation_reusing_id_refused`).
+  `refresh_rotates`: an accepted refresh is the trace's rotation of its row, so the same row presented again is
+  refused and the refresh event changes nothing (a reuse's family revoke is a separate `tx`). `mark_revokes_all`, `refresh_refused_after_mark`: a
   mark (`end_sessions`, a disable, a factor reset, a password reset, `end_credentials`) revokes every token of its user,
   so a later refresh is refused. Witness and control `strict_refresh_breaks_offline` (refusing a refresh after the end
   breaks offline access at every logout); control `mark_refuses_refresh` (a refresh that does not
@@ -92,23 +93,25 @@ event changed: before, `refresh t f c j` issued its ID token and left the state 
 separate `tx`), so the same row could be presented twice; now `refresh t f c j i e` commits the rotation of `j` (new
 row `i`, expiring at `e`) and its ID token in one transaction, its `sid` read in that transaction's state. The laws kept
 their conclusions. "No delivery row is written" (`refresh_after_end_no_sid`, and `refresh_writes_no_row`, which takes
-it over from `refresh_appends_nothing`) now rests on the rotation ending no session, which needs two hypotheses: the
-invariant (`Inv`, kept by every run, `binv_run`) and token ids a key (`token.id` is the primary key; the trace does
-not keep it, a login may reuse an id). `refresh_appends_nothing` keeps `parts` for every design; its old second half
+it over from `refresh_appends_nothing`) now rests on the rotation ending no session, which holds under the invariant
+(`Inv`, kept by every run, `binv_run`): its token ids are a key (`Inv.i5`), because a login and a rotation insert a row
+only under an id no row has (`idFree`: `token.id` is the primary key, and an insert of a used id aborts its
+transaction, a refresh included). `refresh_appends_nothing` keeps `parts` for every design; its old second half
 (`out` unchanged for every design) holds only where the trigger fires on the transition (`edge`), since without it any
 transaction, a rotation too, rewrites every ended session's rows (`no_edge_repeats`).
 
 What it does NOT say. The trace is IdentityPredicates' serial order: two transactions ending one session both write
 its row, so one aborts (40001) and its retry finds it ended (Go-must BCL-3); a logout at READ COMMITTED
 does not abort: it waits on the row, re-reads it at its latest version (EvalPlanQual), finds it ended and writes
-nothing, which is the serial order "the other end, then a logout that ends nothing" (`SessionAsk.ends_keep_cut` for
+nothing, which is the serial order "the other end, then a logout that ends nothing" (`SessionAsk.rc_ends_keep_cut` for
 the families). A session is the record of a browser
 family: a client's refresh family has no record of its own; every refresh token carries `offline_access`, so a
 logout revokes none of them (BCL §2.7). Which client a refresh row belongs to is not in the trace: the Go checks the
 row's client (BCL-1). `uri` is the client's registration at the end; a uri changed between the end and
 the delivery is read again at delivery (BCL-6). The signature and the JWKS are an oracle (`kid` in `keys`); the
-token's clock is the database's at delivery. A 200 or a 400 ends the row (§2.8: a 400 is the RP's final answer, a
-retry cannot change it); any other answer, a timeout or a refused dial is a failed try. The prune's
+token's clock is the database's at delivery. A 200 (or a 204) ends the row, and so does a 400, a 404, a 405 or a 410
+(§2.8: a 400 is the RP's final answer; the others say the address takes no logout token; a retry changes none of
+them); any other answer, a timeout or a refused dial is a failed try. `Ans` models only §2.8's 200 and 400. The prune's
 latency: a session that times out with no write is ended, and logged out at its RPs, at the next prune (at most an
 hour); `idle_raise_revives` is why an end needs a write.
 
@@ -136,13 +139,18 @@ The world the Go must make true (each a PostgreSQL test).
    `clients` unchanged, no new outbox row; then each of `end_sessions`, a disable, a factor reset, a password reset,
    `end_credentials`, a reuse of the refresh token: refresh `invalid_grant`; a refresh token presented a second time
    after its accepted refresh: `invalid_grant`, no ID token, no outbox row.
+   `token.id` is the primary key: a login or a rotation inserting a used id aborts, and the refresh commits nothing
+   (`refresh_writes_no_row`, `refresh_after_end_no_sid` rest on it through `Inv.i5`; controls `dup_id_rotation_ends`,
+   `rotation_reusing_id_refused`). Test: an insert of a used token id fails with 23505.
 2. ONE trigger on `public.sessions`, `AFTER UPDATE OF deleted_at ... FOR EACH ROW WHEN (OLD.deleted_at IS NULL AND
    NEW.deleted_at IS NOT NULL)`, in `identity.SQL()`, inserts into `z0_outbox` one row per client of the record's
    `clients` that has a `backchannel_logout_uri`, payload `(client, sid, sub)` only (`logout_once_per_end`,
    `no_edge_repeats`). No row of `public.sessions` is hard-deleted while `deleted_at IS NULL` (a purge takes ended
-   records only). Test, one per end: a logout, `DELETE /sessions/{id}`, a refresh reuse, `end_sessions`, a disable, a
-   factor reset, a password reset, `end_credentials`, the user's delete, the prune of an idle and of an expired session:
-   exactly one row per such client, none for a client with no uri; an update of an ended record: no new row; the
+   records only). Test, one per end of a browser session: a logout, `DELETE /sessions/{id}`, `end_sessions`, a disable,
+   a factor reset, a password reset, `end_credentials`, the user's delete, the prune of an idle and of an expired
+   session: exactly one row per such client, none for a client with no uri. A refresh reuse revokes a refresh
+   family, whose record lists no client, so it writes no row (as BCL-1's second presentation); it writes rows only for
+   a browser session it ends that lists clients. An update of an ended record: no new row; the
    user's erase or a purge with a live session: its records are ended first (one row per client) or the statement is
    refused, never a hard delete of a live record.
 3. Two transactions ending one session (a logout racing a reuse, a mark racing the prune): one 40001 between two
@@ -151,14 +159,19 @@ The world the Go must make true (each a PostgreSQL test).
    `session_settle`'s record UPDATE keep `deleted_at IS NULL` in their WHERE, so racing another end it waits and
    writes nothing, or ends first and the other retries; racing a code's redeem that appends a client (Go-must 1) the
    record row is written by both, so the redeem retries and is refused, or the logout's re-read row lists the client
-   and the trigger writes its row. Tests: a logout racing `end_sessions`, and a logout racing a redeem, each in both
-   orders: exactly one delivery row per participating client, none twice.
+   and the trigger writes its row. `session_settle` is a deferred trigger, so it runs at the logout's commit and locks
+   the record after the token row; a writer that locks the record and then the token (core's delete of the record and
+   its cascade, the prune) may meet it in a deadlock, and the logout retries a 40P01. Tests: a logout racing
+   `end_sessions`, and a logout racing a redeem, each in both orders: exactly one delivery row per participating
+   client, none twice.
 4. The trigger is a plain `INSERT`: no `SELECT` of `z0_outbox`, no `ON CONFLICT` on it (`step_reads_no_outbox`); test
    A6 (no SERIALIZABLE transaction reads `z0_outbox`) stays green with the trigger in place.
 5. The handler `backchannel_logout` is an outbox handler: its claim, done, fail and purge are the runner's READ
-   COMMITTED statements; a 200 or a 400 ends the row (§2.8, matrix OIDC-BCL-2.5); any other status, a
-   timeout or a refused dial is `Retry`, and the row is dead after `N` claims; one POST per claim (`tries_bounded`).
-   Test: an RP answering 500: exactly `N` POSTs, then dead; an RP answering 400: one POST, the row done.
+   COMMITTED statements; a 200 or a 204 ends the row, and so does a 400, a 404, a 405 or a 410 (§2.8, matrix
+   OIDC-BCL-2.5: a 400 is the RP's final answer; the others say the address takes no logout token); any other status,
+   a timeout or a refused dial is `Retry`, and the row is dead after `N` claims; at most one POST per claim, none when
+   the client has no uri at the try (`tries_bounded`). Test: an RP answering 500: exactly `N` POSTs, then dead; an RP
+   answering 400, and one answering 404: one POST, the row done.
 6. At each try the handler reads the client's current `backchannel_logout_uri` (none: done with no request) and signs a
    NEW token with the active signing key: header `typ: logout+jwt`, `kid`; claims `iss`, `aud` = the client id, `iat` =
    now, `exp` = now + 120 s, a new random `jti`, `events: {"http://schemas.openid.net/event/backchannel-logout": {}}`,
@@ -247,10 +260,11 @@ def issue (k : BCfg) (b : BSt) (f c u : ℕ) : BSt :=
   else { b with parts := b.parts ++ [⟨c, f, u⟩], ids := b.ids ++ [⟨c, f, u⟩] }
 
 /-- The refresh row `j` a refresh presents, if it passes the refresh's own checks (`rotOk`: a refresh row, live
-(not revoked, unexpired, above `cut S`), its user can act). -/
-def refTok (k : BCfg) (g : Cfg) (s : St) (t j : ℕ) : Option Tk :=
+(not revoked, unexpired, above `cut S`), its user can act) and its rotation's insert of row `i` commits (`idFree`: the
+primary key refuses a used id, and the whole transaction aborts). -/
+def refTok (k : BCfg) (g : Cfg) (s : St) (t j i : ℕ) : Option Tk :=
   match s.toks.find? (·.id == j) with
-  | some x => if !k.tokCheck || rotOk g s t t x then some x else none
+  | some x => if (!k.tokCheck || rotOk g s t t x) && idFree s i then some x else none
   | none => none
 
 /-- The user of the record `f`. -/
@@ -267,7 +281,7 @@ def bstep (k : BCfg) (g : Cfg) (uri : ℕ → Bool) (b : BSt) : BEv → BSt
     | some x => issue k b f c x.user
     | none => b
   | .refresh t f c j i e =>
-    match refTok k g b.s t j with
+    match refTok k g b.s t j i with
     | none => b
     | some x =>
       match joinRow k g (btx k g uri b t (.rotate j i t e)).s t f with
@@ -580,11 +594,12 @@ theorem issued_gets_logout {g : Cfg} (hg : Sound g) (uri : ℕ → Bool) (users 
 
 /-! ### A refresh after the end (OIDC-BCL-2.7) -/
 
-/-- A rotation ends no session. Under the invariant, with token ids a key (`token.id`, the primary key), every record
-not ended keeps an unrevoked row through the rotation: a family other than the presented row's keeps its rows, and the
-presented row's family gains the new row, so the settle of the rotation's transaction ends nothing. -/
-theorem ended_rotate {g : Cfg} (hg : Sound g) {s : St} (h : Inv s) (hu : (s.toks.map (·.id)).Nodup)
+/-- A rotation ends no session. Under the invariant, whose token ids are a key (`Inv.i5`, `token.id` the primary key),
+every record not ended keeps an unrevoked row through the rotation: a family other than the presented row's keeps its
+rows, and the presented row's family gains the new row, so the settle of the rotation's transaction ends nothing. -/
+theorem ended_rotate {g : Cfg} (hg : Sound g) {s : St} (h : Inv s)
     (t j i τ e f : ℕ) : ended (step g s (t, .rotate j i τ e)) f = ended s f := by
+  have hu := h.i5
   have hrecs : (act g s t (.rotate j i τ e)).recs = s.recs := by
     simp only [act]; split <;> (try split_ifs) <;> rfl
   have hun : ∀ r ∈ s.recs, r.del = false → hasUnrev (act g s t (.rotate j i τ e)).toks r.id = true := by
@@ -621,21 +636,22 @@ theorem ended_rotate {g : Cfg} (hg : Sound g) {s : St} (h : Inv s) (hu : (s.toks
 
 /-- A rotation's transaction writes no delivery row (`ended_rotate`; the trigger fires on the transition only). -/
 theorem rotate_rows_none {k : BCfg} (hk : k.edge = true) {g : Cfg} (hg : Sound g) {s : St} (h : Inv s)
-    (hu : (s.toks.map (·.id)).Nodup) (uri : ℕ → Bool) (t j i τ e : ℕ) (ps : List LRow) :
+    (uri : ℕ → Bool) (t j i τ e : ℕ) (ps : List LRow) :
     rowsOf k uri s (step g s (t, .rotate j i τ e)) (.rotate j i τ e) ps = [] := by
   unfold rowsOf
   split_ifs
   · rw [List.filter_eq_nil_iff]
     intro p _
-    rw [ended_rotate hg h hu, hk]
+    rw [ended_rotate hg h, hk]
     cases ended s p.sid <;> simp
   · rfl
 
-/-- M-A: the end of a session alone refuses no refresh. When the presented refresh row is live (`rotOk`), the refresh
+/-- M-A: the end of a session alone refuses no refresh. When the presented refresh row is live (`rotOk`) and the new
+row's id is free (`idFree`), the refresh
 issues one ID token, whether or not its session `f` ended: with `sid` = f while `f` is live and lists the client,
 without a `sid` otherwise. -/
 theorem refresh_survives_end {g : Cfg} {b : BSt} (uri : ℕ → Bool) (t f c j i e : ℕ) {x : Tk}
-    (hx : refTok {} g b.s t j = some x) :
+    (hx : refTok {} g b.s t j i = some x) :
     (bstep {} g uri b (.refresh t f c j i e)).ids.length + (bstep {} g uri b (.refresh t f c j i e)).bare.length =
       b.ids.length + b.bare.length + 1 := by
   simp only [bstep, hx]
@@ -645,12 +661,12 @@ theorem refresh_survives_end {g : Cfg} {b : BSt} (uri : ℕ → Bool) (t f c j i
     omega
 
 /-- A refresh writes no delivery row: its rotation ends no session (`rotate_rows_none`), and its ID token writes none.
-Under the invariant, with token ids a key. -/
+Under the invariant (token ids a key, `Inv.i5`). -/
 theorem refresh_writes_no_row {k : BCfg} (hk : k.edge = true) {g : Cfg} (hg : Sound g) {b : BSt} (h : Inv b.s)
-    (hu : (b.s.toks.map (·.id)).Nodup) (uri : ℕ → Bool) (t f c j i e : ℕ) :
+    (uri : ℕ → Bool) (t f c j i e : ℕ) :
     (bstep k g uri b (.refresh t f c j i e)).out = b.out := by
   have h0 : (btx k g uri b t (.rotate j i t e)).out = b.out := by
-    simp [btx, rotate_rows_none hk hg h hu]
+    simp [btx, rotate_rows_none hk hg h]
   simp only [bstep]
   repeat' split
   all_goals simp [h0]
@@ -658,7 +674,7 @@ theorem refresh_writes_no_row {k : BCfg} (hk : k.edge = true) {g : Cfg} (hg : So
 /-- M2: a refresh after its session ended binds no `sid`: it appends nothing to `clients`, issues no ID token with a
 `sid`, and writes no delivery row. Only a request that would bind a new `sid` to an ended session (a code's redeem,
 `issue_needs_live`) gets `invalid_grant` for the end. -/
-theorem refresh_after_end_no_sid {g : Cfg} (hg : Sound g) {b : BSt} (h : Inv b.s) (hu : (b.s.toks.map (·.id)).Nodup)
+theorem refresh_after_end_no_sid {g : Cfg} (hg : Sound g) {b : BSt} (h : Inv b.s)
     (uri : ℕ → Bool) (t f c j i e : ℕ) (he : ended b.s f = true) :
     (bstep {} g uri b (.refresh t f c j i e)).ids = b.ids ∧ (bstep {} g uri b (.refresh t f c j i e)).parts = b.parts ∧
       (bstep {} g uri b (.refresh t f c j i e)).out = b.out := by
@@ -669,7 +685,7 @@ theorem refresh_after_end_no_sid {g : Cfg} (hg : Sound g) {b : BSt} (h : Inv b.s
       have h1 := not_ended_of_live (inv_step hg h (t, .rotate j i t e)) hx
       rw [ended_step hg he] at h1
       cases h1
-  refine ⟨?_, ?_, refresh_writes_no_row rfl hg h hu uri t f c j i e⟩
+  refine ⟨?_, ?_, refresh_writes_no_row rfl hg h uri t f c j i e⟩
   all_goals
     simp only [bstep]
     split
@@ -687,10 +703,12 @@ theorem refresh_appends_nothing (k : BCfg) (g : Cfg) (uri : ℕ → Bool) (b : B
 
 /-- The refresh IS the trace's rotation. An accepted refresh commits the rotation of its presented row `j`,
 which ends `j` in the same statement (`used_at` and soft delete, `IdentityPredicates.rotate_ends_presented`); so the
-same row presented again, at any instant, by any client, for any session, is refused and changes nothing (`Tokens`'
-reuse path then revokes the family). -/
+same row presented again, at any instant, by any client, for any session, is refused: the refresh event is refused
+and changes nothing. In Go a second presentation outside the grace window is a reuse, and its family revoke is a
+separate event of the trace, a `tx (.revoke fam)`; it writes no delivery row, because a refresh family's record lists
+no client (`join` reads browser rows only). -/
 theorem refresh_rotates {g : Cfg} (uri : ℕ → Bool) (b : BSt) (t f c j i e : ℕ) {x : Tk}
-    (hx : refTok {} g b.s t j = some x) :
+    (hx : refTok {} g b.s t j i = some x) :
     (bstep {} g uri b (.refresh t f c j i e)).s = step g b.s (t, .rotate j i t e) ∧
       ∀ t' f' c' i' e', bstep {} g uri (bstep {} g uri b (.refresh t f c j i e)) (.refresh t' f' c' j i' e') =
         bstep {} g uri b (.refresh t f c j i e) := by
@@ -700,19 +718,19 @@ theorem refresh_rotates {g : Cfg} (uri : ℕ → Bool) (b : BSt) (t f c j i e : 
     · split_ifs <;> rfl
     · rfl
   refine ⟨hs, fun t' f' c' i' e' => ?_⟩
-  have hf : b.s.toks.find? (·.id == j) = some x ∧ rotOk g b.s t t x = true := by
+  have hf : b.s.toks.find? (·.id == j) = some x ∧ rotOk g b.s t t x = true ∧ idFree b.s i = true := by
     unfold refTok at hx
     split at hx
     · rename_i y hy
-      by_cases hr : rotOk g b.s t t y = true
-      · simp [hr] at hx; subst hx; exact ⟨hy, hr⟩
-      · simp [hr] at hx
+      by_cases hr : rotOk g b.s t t y = true <;> by_cases hi : idFree b.s i = true
+      · simp [hr, hi] at hx; subst hx; exact ⟨hy, hr, hi⟩
+      all_goals simp_all
     · cases hx
   have hfind : (bstep {} g uri b (.refresh t f c j i e)).s.toks.find? (·.id == j) = some { x with revoked := true } := by
     rw [hs]
     simp only [step, post_toks]
-    exact (rotate_ends_presented hf.1 hf.2).1
-  have hnone : refTok {} g (bstep {} g uri b (.refresh t f c j i e)).s t' j = none := by
+    exact (rotate_ends_presented hf.1 hf.2.1 hf.2.2).1
+  have hnone : refTok {} g (bstep {} g uri b (.refresh t f c j i e)).s t' j i' = none := by
     unfold refTok
     rw [hfind]
     simp [rotOk, live]
@@ -741,7 +759,7 @@ theorem refresh_refused_after_mark (g : Cfg) (uri : ℕ → Bool) (b : BSt) (t a
         (bstep {} g uri b (.tx t (.mark a d))).ids ∧
       (bstep {} g uri (bstep {} g uri b (.tx t (.mark a d))) (.refresh t' f c j i e)).bare =
         (bstep {} g uri b (.tx t (.mark a d))).bare := by
-  have hr : refTok {} g (bstep {} g uri b (.tx t (.mark a d))).s t' j = none := by
+  have hr : refTok {} g (bstep {} g uri b (.tx t (.mark a d))).s t' j i = none := by
     unfold refTok
     cases hx : (bstep {} g uri b (.tx t (.mark a d))).s.toks.find? (·.id == j) with
     | none => rfl
@@ -758,7 +776,7 @@ theorem refresh_refused_after_mark (g : Cfg) (uri : ℕ → Bool) (b : BSt) (t a
 
 /-- A refresh's state, rows and `clients` are those of its rotation's transaction, or unchanged when refused. -/
 theorem refresh_frame (k : BCfg) (g : Cfg) (uri : ℕ → Bool) (b : BSt) (t f c j i e : ℕ) :
-    let no := (refTok k g b.s t j).isNone || ((joinRow k g (step g b.s (t, .rotate j i t e)) t f).isNone && k.strictRefresh)
+    let no := (refTok k g b.s t j i).isNone || ((joinRow k g (step g b.s (t, .rotate j i t e)) t f).isNone && k.strictRefresh)
     (bstep k g uri b (.refresh t f c j i e)).out = (if no then b.out else (btx k g uri b t (.rotate j i t e)).out) ∧
       (bstep k g uri b (.refresh t f c j i e)).s = (if no then b.s else (btx k g uri b t (.rotate j i t e)).s) ∧
       (bstep k g uri b (.refresh t f c j i e)).parts = b.parts := by
@@ -881,13 +899,37 @@ theorem mark_refuses_refresh :
         = 3 := by
   decide
 
-/-- Control for the key hypothesis of `refresh_writes_no_row`: when the refresh row 1 of family 20 shares its id with
-the browser row of session 7, the refresh's rotation ends both rows, so session 7 ends and client 3 gets a delivery
-row from a refresh; with distinct ids (browser row 2) the same run writes none. -/
+/-- User 1's refresh row 1 of family 20 at 9, then a browser login of session 7 with row `k` at 10, and client 3's ID
+token of session 7 at 11. -/
+def esD (k : ℕ) : List BEv :=
+  [.tx 9 (.login .refresh 1 20 1 9 200), .tx 10 (.login .browser 1 7 k 10 0), .join 11 7 3]
+
+/-- The store with the browser row 2 renamed 1: two rows share an id, which no run reaches (`Inv.i5`). -/
+def dupId (b : BSt) : BSt :=
+  { b with s := { b.s with toks := b.s.toks.map fun x => if x.id == 2 then { x with id := 1 } else x } }
+
+/-- Control for the key in the invariant (`Inv.i5`, `token.id` the primary key), which `refresh_writes_no_row` rests
+on: in a store where the refresh row 1 of family 20 shares its id with the browser row of session 7, the refresh's
+rotation ends both rows, so session 7 ends and client 3 gets a delivery row from a refresh; with distinct ids (browser
+row 2) the same refresh writes none, and both ID tokens are issued. The design never reaches the shared id: the login
+of the used id 1 is refused (`idFree`, 23505), so it makes no row and no session 7, and the refresh writes no row. -/
 theorem dup_id_rotation_ends :
-    let es (k : ℕ) : List BEv :=
-      [.tx 9 (.login .refresh 1 20 1 9 200), .tx 10 (.login .browser 1 7 k 10 0), .join 11 7 3, .refresh 12 7 3 1 22 200]
-    cnt {} (es 1) 3 = 1 ∧ cnt {} (es 2) 3 = 0 ∧ (brun {} gB uriB (b0 fun _ => {}) (es 2)).ids.length = 2 := by
+    (bstep {} gB uriB (dupId (brun {} gB uriB (b0 fun _ => {}) (esD 2))) (.refresh 12 7 3 1 22 200)).out.length = 1 ∧
+      cnt {} (esD 2 ++ [.refresh 12 7 3 1 22 200]) 3 = 0 ∧
+      (brun {} gB uriB (b0 fun _ => {}) (esD 2 ++ [.refresh 12 7 3 1 22 200])).ids.length = 2 ∧
+      (brun {} gB uriB (b0 fun _ => {}) (esD 1)).s.toks.length = 1 ∧
+      (brun {} gB uriB (b0 fun _ => {}) (esD 1)).s.recs.length = 1 ∧
+      cnt {} (esD 1 ++ [.refresh 12 7 3 1 22 200]) 3 = 0 := by
+  decide
+
+/-- Control for the key check of a rotation (`idFree` in `refTok` and `act .rotate`): a refresh whose new row would
+reuse the id of the browser row 2 is refused and commits nothing (the insert's 23505 aborts it): no ID token, the
+presented row 1 not ended, and presented again with a free id it is accepted. -/
+theorem rotation_reusing_id_refused :
+    (brun {} gB uriB (b0 fun _ => {}) (esD 2 ++ [.refresh 12 7 3 1 2 200])).ids.length = 1 ∧
+      (brun {} gB uriB (b0 fun _ => {}) (esD 2 ++ [.refresh 12 7 3 1 2 200])).bare = [] ∧
+      (brun {} gB uriB (b0 fun _ => {}) (esD 2 ++ [.refresh 12 7 3 1 2 200])).s.toks.length = 2 ∧
+      (brun {} gB uriB (b0 fun _ => {}) (esD 2 ++ [.refresh 12 7 3 1 2 200, .refresh 13 7 3 1 22 200])).ids.length = 2 := by
   decide
 
 /-! ## The logout token, signed at delivery (§2.4, §2.6) -/
