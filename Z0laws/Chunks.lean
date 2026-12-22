@@ -39,7 +39,7 @@ chunk would leave that for good.
 
 The design this module proves: ONE first transaction stores the changed document, raises the client's mark and ends
 every token that carries the client's id; then the grants at or below the mark are ended by chunks, each its own
-transaction (the engine's set delete), each re-reading what it ends. Every reader of a grant reads the mark, the list
+transaction (the engine's set delete), each re-reading what it ends. Every reader of a grant reads the mark, the account page's list
 of grants too; a consent over a grant at or below the mark ends that grant and makes a new one, as a cut does
 (`Offboard.grant_widen_witness`): a stale grant is never widened, so no scope consented to the old document reaches a
 code.
@@ -59,9 +59,9 @@ transaction each, in their serial order:
   the Go's widen keeps the stored ones); over one at or below the mark it ends it with its tokens and makes the grant
   anew with `sc` alone (in the Go a new row with a new id; here the same id, the old row ended); else it makes it.
 * `issue gid` (`issueW`): a code or a refresh: a token on the grant `gid`, carrying its scopes, when it is usable.
-`usable`: not ended, and its stamp above its client's mark; `listed` (what GET /oauth_grants shows as live): the same
-read. The flags of `Cfg` off are the controls' designs: `readMark` (the readers read the mark), `listMark` (the list
-reads it), `floor`, `endTokens` (the first transaction ends the tokens), `refuseAtMark`, `endStale` (a consent over a
+`usable`: not ended, and its stamp above its client's mark; `listed` (what the account page's list of a person's
+grants, `grantsSQL`, shows as live): the same read. The flags of `Cfg` off are the controls' designs: `readMark` (the readers read the mark), `listMark` (the account
+page's list reads it), `floor`, `endTokens` (the first transaction ends the tokens), `refuseAtMark`, `endStale` (a consent over a
 stale grant makes it anew; off, it widens it as `writeGrant` does today).
 
 Laws (`design`, every flag on).
@@ -70,8 +70,8 @@ Laws (`design`, every flag on).
   each of its scopes was asked by a consent of that run (`stamps c es`, `scopes c es`).
 * `marked_needs_new_consent`: so every usable grant of the client does: no consent of before, and no scope consented
   to the old document, answers a code, at every state of the pass, half done or stopped.
-* `marked_unlisted`: and every grant the list shows as live does: a grant at or below the mark is not listed (the
-  client mark's analogue of `Offboard.CutInv`, by a read predicate rather than a delete).
+* `marked_unlisted`: and every grant the account page's list shows as live does: a grant at or below the mark is not
+  listed there (the client mark's analogue of `Offboard.CutInv`, by a read predicate rather than a delete).
 * `old_tokens_ended`: after the mark and any later run, every token of the client that existed before the mark is
   ended (a token issued later hangs on a usable grant, so on a new consent).
 * `chunk_pick`: a chunk leaves exactly the picked grants it did not name: a chunk run twice, or over ended grants,
@@ -103,11 +103,14 @@ What the Go must satisfy (the Go test list):
   (`marked_needs_new_consent`, `old_tokens_ended`);
 - [ ] `grantStale` gains `OR oauth_grants.updated_at <= identity.client_mark(oauth_grants.client_id)`, so every reader
   that uses it reads the mark in SQL in its own transaction: the live-grant read of `/authorize` and of the code's
-  issue, `writeGrant`, and `grantsSQL` (the list: `marked_unlisted`) (`readMark`, `listMark`);
+  issue, `writeGrant`, and `grantsSQL` (the account page's list: `marked_unlisted`) (`readMark`, `listMark`);
 - [ ] `writeGrant` over a stale grant (at or below the person's cut or the client's mark) ends it in its own
   transaction with the engine's delete (the cascade to its tokens) and creates a new grant with the asked scopes; it
   never widens it, so `recordScopes` reads no stored scope of a stale grant (`endStale`,
-  `restamp_carries_old_scope`); a consent stamped at or below the mark is refused (`refuseAtMark`);
+  `restamp_carries_old_scope`); a consent stamped at or below the mark is refused (`refuseAtMark`); that delete runs
+  inside `writeGrant`'s transaction as the handler for the person (`z0.AsHandlerFor`), so the rows of oauth_grant judge
+  it for the handler, as a cut's delete is judged; a row that refuses it fails the consent, which succeeds once the
+  pass's chunk has ended the grant (liveness only, never a stale grant widened);
 - [ ] the isolation where each writer races the mark's raise, each SERIALIZABLE (retried on 40001/40P01): the consent
   (`writeGrant`) reads the mark and writes a grant row the raise's aggregate reads: without it, a write skew lets a
   consent that read the old mark commit a stamp the floor never saw, above the mark (the consent to the old
@@ -127,7 +130,7 @@ What the Go must satisfy (the Go test list):
   `picked`), not as a disjunct of `grantsToPrune`, so `Offboard.prune_idle` stays as stated (`chunk_pick`,
   `pass_converges`);
 - [ ] tests: a client with three grants and their tokens, chunks of one, the second chunk refused by a row: every
-  `/authorize` of the three persons shows the consent page, every old refresh and access token is refused, the list
+  `/authorize` of the three persons shows the consent page, every old refresh and access token is refused, the account page
   shows none of the three, and the next prune ends the rest; a consent to the new document after the mark answers a
   code with its own scopes only and no later chunk ends it;
 - [ ] the docs say what the floor costs: when a leading clock stamped a grant of the client, the mark is ahead of the
@@ -135,7 +138,11 @@ What the Go must satisfy (the Go test list):
   the clock skew).
 
 Not modelled: the audiences and kinds of a grant; the person's cut (`Offboard`); who may end a grant (the rows: the
-engine's set delete is `SetWrite.handler_set_exact` per chunk); the document's content; the outbox.
+engine's set delete is `SetWrite.handler_set_exact` per chunk); the document's content; the outbox. Core's GET
+/oauth_grants (the engine's list, which does not read `grantStale`) still shows a grant at or below the mark until the
+pass ends it; such a grant is unusable, refused at the code's issue and at the refresh. `OAuthSpec.doc_change_revokes_grants`
+holds once the pass completes: a chunk that a row of the app keeps refusing leaves its grants unusable and off the
+account page's list, but never revoked, until the row lets the pass (or the prune's resume) end them.
 -/
 
 namespace Z0laws.Chunks
@@ -226,10 +233,10 @@ def stampMax (s : St) (c : ℕ) : ℕ := ((s.grants.filter (fun x => x.client ==
 /-- What every reader of a grant asks: not ended, and (when the readers read the mark) stamped above its client's mark. -/
 def usable (g : Cfg) (s : St) (x : Grant) : Bool := !x.ended && (!g.readMark || decide (s.mark x.client < x.made))
 
-/-- What the list of grants shows as live: the same read, when the list reads the mark. -/
+/-- What the account page's list of grants (`grantsSQL`) shows as live: the same read, when it reads the mark. -/
 def listed (g : Cfg) (s : St) (x : Grant) : Bool := !x.ended && (!g.listMark || decide (s.mark x.client < x.made))
 
-/-- The ids the list shows. -/
+/-- The ids the account page's list shows. -/
 def shown (g : Cfg) (s : St) : List ℕ := (s.grants.filter (listed g s)).map (·.id)
 
 def endTok (c : ℕ) (k : Tok) : Tok := if k.client = c then { k with ended := true } else k
@@ -437,7 +444,7 @@ theorem marked_needs_new_consent (s : St) (c t : ℕ) (es : List Ev) {x : Grant}
   rw [hc] at h2
   exact h2
 
-/-- **marked_unlisted**. Every grant of the client the list shows as live, after its mark and any later run, carries
+/-- **marked_unlisted**. Every grant of the client the account page's list shows as live, after its mark and any later run, carries
 the stamp of a consent of that run: no grant at or below the mark is listed, at every state of the pass. -/
 theorem marked_unlisted (s : St) (c t : ℕ) (es : List Ev) {x : Grant}
     (hx : x ∈ (run design (markW design s c t) es).grants) (hc : x.client = c)
@@ -601,7 +608,7 @@ def s0 : St :=
     mark := fun _ => 0 }
 
 /-- Witness: after the mark at 5 and a chunk of grant 1 (the pass half done), grant 2 answers no code (the issue adds no
-token), every token is ended and the list shows nothing; a consent to the new document at 20 asking scope 2 ends grant
+token), every token is ended and the account page's list shows nothing; a consent to the new document at 20 asking scope 2 ends grant
 2 and makes it anew: its code carries scope 2 alone, the pass has nothing left to end, and a chunk listed before the
 consent that names grant 2 leaves the new one. -/
 theorem marked_witness :
@@ -624,7 +631,7 @@ theorem unread_mark_keeps_code :
     (run design s0 [.mark 7 5, .chunk 7 [1], .issue 2]).toks.map (·.ended) = [true, true] := by
   decide
 
-/-- Control (`listMark` off, the list as it is today): after the mark and a chunk of grant 1, the list shows grant 2,
+/-- Control (`listMark` off, the account page's list as it is today): after the mark and a chunk of grant 1, it shows grant 2,
 consented to the old document, as live. -/
 theorem unlisted_mark_lists_old :
     shown { listMark := false } (run { listMark := false } s0 [.mark 7 5, .chunk 7 [1]]) = [2] ∧

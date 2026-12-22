@@ -312,7 +312,8 @@ The world the Go must make true (each a test):
   (`client_delete_revokes_grants`); a changed or mismatched metadata document follows `ClientMark` (`Chunks.lean`):
   the client's mark raised and every token of the client ended in one transaction, then the grants at or below the
   mark ended by chunks, every reader and the list reading the mark (`ClientMark.marked_needs_new_consent`,
-  `marked_unlisted`); `doc_change_revokes_grants` is the state after that pass; a restore of a
+  `marked_unlisted`); `doc_change_revokes_grants` is the state after that pass once it completes (a chunk a row keeps refusing leaves
+  its grants unusable and unlisted, not revoked); a restore of a
   client row brings none back: `oauth_client` declares `NoRestore` (`clients.go`), so no route, scope or row restores a
   deleted client and `client_delete_final` (no provider row after a delete) is the Go's (closed);
 - [ ] the browser session of `/authorize`, the consent, the registrations, the ceiling change and the disconnect is the
