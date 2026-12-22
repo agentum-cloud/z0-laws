@@ -93,8 +93,12 @@ Laws (`design`, every flag on). Every run below may hold deletes of marks, this 
   consent to the client stamped at or below the deleted mark (a lagging clock) is refused with it and accepted
   without it (`drop_admits_lagging_consent`). That consent is serialized after the raise, so it is new, and
   `above_mark_new` holds through it; the difference is liveness only.
-* `drop_same_raise`: a later raise at an instant not before the deleted mark writes the same mark; the delete's
-  condition `mark < t` gives it while the database's clock does not go back.
+* `drop_same_raise`: a later raise at an instant not before the deleted mark writes the same mark. A raise whose
+  transaction began before the delete's can serialize after it with an earlier instant and write a lower mark; the
+  floor still puts every grant existing at that raise at or below it, so only a consent stamped later, between the
+  two marks, answers differently: the lagging consent above, liveness only.
+* The same for a whole run after the delete (not stated as one theorem): it follows from `drop_same_step`,
+  `drop_same_reads` and `pick_steady`.
 Witnesses: `marked_witness` (an old grant refused before any chunk; a consent after the mark makes it anew with the
 new scopes only, and a chunk listed before it that names the grant leaves the new one). Controls:
 `unread_mark_keeps_code` (`readMark` off: after the mark and a chunk of one grant, the other grant answers a code),
@@ -160,13 +164,16 @@ What the Go must satisfy (the Go test list):
   (`dropW`, `drop_same_reads`, `drop_same_step`, `above_mark_new` through deletes). Tests: (a) a client whose pass is
   done and whose mark is past: the prune deletes it, and before and after it every `/authorize`, code, refresh and the
   account page answer the same, the old refresh and access tokens stay refused; (b) one live grant at or below the
-  mark (a chunk refused by a row): the mark stays; (c) the mark ahead of `now()` (the floor): it stays; (d) a raise
+  mark (a chunk refused by a row): the mark stays; a grant stale by the person's cut but not ended, at or below the
+  mark: the mark stays; (c) the mark ahead of `now()` (the floor): it stays; (d) a raise
   racing the delete (both open, the raise commits first): the delete is one 40001, its retry keeps the new mark, and
   the grants at or below it stay refused; (e) a consent and a chunk racing the delete: each order commits or retries,
   and the answers match the serial order; (f) after the delete a new document change raises a mark at `now()` that
   refuses every grant before it;
 - [ ] the docs say what the delete changes: a consent stamped at or below the deleted mark (a lagging clock) is
-  accepted after it (`drop_admits_lagging_consent`); nothing else answers differently;
+  accepted after it (`drop_admits_lagging_consent`), and a raise that began before the delete but commits after it
+  can write a mark below the deleted one, which accepts such a consent too (`drop_same_raise`); nothing else answers
+  differently;
 - [ ] the docs say what the floor costs: when a leading clock stamped a grant of the client, the mark is ahead of the
   database's `now()` and every consent to the client is refused until the clocks pass it (liveness only, bounded by
   the clock skew).
@@ -850,8 +857,10 @@ theorem drop_same_step {s : St} {c : ℕ} (hp : pick s c = []) (e : Ev)
     · exact ⟨rfl, rfl⟩
 
 /-- **drop_same_raise**. A raise of the client's mark at an instant not before the deleted mark writes the same mark
-with it and without it. The delete runs only when the mark is before its instant (`dropW`); a raise after it at the
-database's `now()` is not before it while that clock does not go back. -/
+with it and without it. A raise serialized after the delete may still carry an earlier instant (its transaction began
+before the delete's: `[.mark 7 5, .chunk 7 [1, 2], .drop 7 6, .mark 7 2]` gives the mark 4, not 5). The floor still
+puts every grant that exists at that raise at or below its mark, so the lower mark changes only a consent stamped
+later, between it and the deleted mark: the lagging consent of `drop_admits_lagging_consent`, liveness only. -/
 theorem drop_same_raise (s : St) (c t : ℕ) (ht : s.mark c ≤ t) :
     (markW design (unmark s c) c t).mark c = (markW design s c t).mark c := by
   have hs : stampMax (unmark s c) c = stampMax s c := rfl
