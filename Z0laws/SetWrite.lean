@@ -98,8 +98,10 @@ What the Go must satisfy (the Go test list; each a hypothesis or a definition he
   write and no outbox row.
 
 Not modelled: the creates and patches a Hook queues (`Seams.writer_within_scope`; here a cascade deletes); check A of a
-patch's new edges (`Reference`, per member as a single patch); the answer's body; ids beyond the list; a Hook or a
-`Match` that reads the other members' writes (each sees the snapshot: R-1 above).
+patch's new edges (`Reference`, per member as a single patch); the answer's body; ids beyond the list; the order of a
+set's writes. Every member is judged on the snapshot (R-1 above); then the set writes every member first, and only
+then each member's event, outbox rows and cascade, so a member's `Match` and a write its Hook queues see every member
+written, not the snapshot (here `rows` and `casc` read the snapshot).
 -/
 
 namespace Z0laws.SetWrite

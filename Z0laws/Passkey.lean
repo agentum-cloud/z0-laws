@@ -1631,9 +1631,9 @@ What the Go must make true:
   begun explicitly so, reading no table; the UNIQUE index `passkey_challenge_digest_key` stays, and a 23505 is a
   fault answered 503, never a second row; the digest is of 32 random bytes made by the request and sent only in its
   answer, after the commit;
-- no SERIALIZABLE transaction reads `passkey_challenge` but by its digest (the spends) or by the prune's
-  `expires_at <= now()`. Fence test: the statements of the module that name the table are exactly the two inserts,
-  the two spends and the prune;
+- no SERIALIZABLE transaction reads `passkey_challenge` but by its digest (the spends); the prune reads it at READ
+  COMMITTED (the next part). Fence test: the statements of the module that name the table are exactly the two
+  inserts, the two spends and the prune;
 - the row's `expires_at` is `now() + passkeyTTL` with `passkeyTTL > 0`, and the insert's transaction is that one
   statement, so a prune whose snapshot missed the row runs before its `expires_at`;
 - the pending login a second step's challenge names is read again live by the second step's transaction
@@ -1641,10 +1641,8 @@ What the Go must make true:
   serves nothing. Test: the options under `ReadCommitted`: two requests make two rows, the same response twice is
   refused the second time, a concurrent pair of assertions on one challenge gives one login.
 
-What it does NOT say: the cost of the prune over a flooded table. The prune runs SERIALIZABLE today, and its
-predicate read takes page or relation SIREAD locks, so spends running beside it may fail with 40001 and be retried:
-availability, not correctness. Running the prune at READ COMMITTED is sound by `prune_skips_fresh` (one statement whose
-read decides no other write; a spend of an expired row is refused by its own `expires_at > now()`). -/
+What it does NOT say: the cost of the prune over a flooded table. The prune runs at READ COMMITTED (the next part),
+so its predicate read takes no SIREAD lock and fails no spend beside it with 40001. -/
 
 /-- The events that do not read the challenge `k`: a ceremony naming another challenge, the insert of another
 challenge, a DELETE, a mark. -/
@@ -1932,6 +1930,238 @@ theorem dup_digest_serves_twice :
         [(4, .assert 3 r), (5, .assert 4 r)] = [11, 11] ∧
       accs rp0 s [(3, .opts ⟨11, .auth, 3, 50, false, none⟩), (3, .opts ⟨11, .auth, 4, 50, false, none⟩),
         (4, .assert 3 r), (5, .assert 4 r)] = [11] := by
+  decide
+
+/-! ## The prune at READ COMMITTED
+
+The prune is ONE statement, `DELETE FROM passkey_challenge WHERE expires_at <= now()`, alone in a transaction begun at
+READ COMMITTED (`pruneCh t`, `t` its `now()`, the transaction's start). It reads the rows of its statement's snapshot
+and their `expires_at`; it writes the delete of exactly the rows it selects, and nothing else, so its read decides no
+other write. A row inserted after its snapshot is not seen (a later prune takes it); a row a spend deleted after the
+snapshot is skipped when the prune reaches it (PostgreSQL re-reads a row changed under it and finds it gone); no
+statement updates `expires_at`, so the re-read never changes the predicate's answer. At READ COMMITTED the prune
+takes no part in SSI: a SERIALIZABLE transaction that read a row the prune deletes, and decided on it, is not tracked.
+The only such readers are the two spends, and a spend deletes the row it reads, so the prune and a spend of one row
+are a write-write pair that PostgreSQL orders at every level: the first to lock the row wins, the other finds it gone
+(a SERIALIZABLE spend fails with 40001 and runs again as a new transaction, so with a later `now()`; at READ
+COMMITTED its `RETURNING` is empty and it is refused).
+
+So, in the serial order of the commits, a ceremony that names a row the prune deleted runs after the prune began,
+at an instant at or past the row's `expires_at` (`PruneSafe`). The three questions:
+- used twice: no. The prune only removes rows; it never inserts a row or clears `used`. A pruned digest is gone from
+  the UNIQUE index, so the guard against its second insert is that the digest is new (32 random bytes): the
+  hypothesis of the insert below, and control `pruned_digest_serves_twice`.
+- used after its expiry: no. Every spend checks its own `expires_at > now()` (`chOk`); the prune never adds a row or
+  moves `expires_at`.
+- lost while valid: no. The prune deletes only rows with `expires_at <= t`; every event after it in the serial
+  order that names such a row runs at an instant `t' ≥ t`, where the row is expired already.
+Laws.
+- `prune_commutes`: an event that meets `PruneSafe` (a ceremony naming a pruned row at or past its expiry, or naming
+  none; an insert of a new digest that expires after the prune's instant; a DELETE, a mark) accepts the same
+  challenge with or without the prune, and the prune after it leaves the state the event leaves after the prune.
+  `prune_commutes_later`: every event at an instant `t' ≥ t` meets it, the insert's two conditions aside.
+- `prune_invisible_run`: after a prune at `t`, a run of events at instants `≥ t` whose inserts are new digests
+  expiring after their own instant accepts the same challenges as without the prune, and ends in the state the run
+  without it ends in, pruned. `challenge_once_pruned`: from a state with no challenge, a run with a prune between
+  two parts accepts pairwise distinct challenges (`challenge_once`).
+Witness `prune_witness`. Controls `prune_ahead_loses_valid` (a prune whose instant is ahead of a ceremony serialized
+after it: the ceremony, inside the row's expiry, is accepted without the prune and refused with it) and
+`pruned_digest_serves_twice` (a pruned digest inserted again serves a second ceremony; without the prune the
+second insert is refused). The level that rules out the first is the spend's own: a spend that finds its row gone is
+refused or runs again, it never answers from a read made before the prune committed.
+
+What the Go must make true:
+- the prune is ONE statement, `DELETE FROM passkey_challenge WHERE expires_at <= now()`, run at READ COMMITTED in a
+  transaction begun explicitly so and holding no other statement; `now()` is the database's, never a time the
+  application passes; the fence test lists it among the statements that name the table;
+- no statement updates `passkey_challenge.expires_at` (or any column the prune reads); the fence keeps the list of
+  statements that name the table to the two inserts, the two spends and the prune;
+- each spend is one `DELETE … WHERE digest = $1 … RETURNING` of the row it judges, in its own SERIALIZABLE
+  transaction; a 40001 runs the whole transaction again, and an empty `RETURNING` is a refusal; no spend answers from
+  a read of the table made in an earlier statement;
+- the digest is of 32 random bytes made by the request, so a pruned digest is never inserted again;
+- tests: the prune under `ReadCommitted` beside a spend of a live row and of an expired one (the live one is spent
+  once, the expired one refused, the prune deletes only the expired rows); a prune and a spend of one expiring row
+  forced to overlap both ways: one of them deletes it, the spend never logs in twice. -/
+
+/-- A ceremony naming a row the prune at `t` deleted runs at or past that row's expiry; an insert is of a digest no
+pruned row had, expiring after `t`. -/
+def PruneSafe (t t' : ℕ) (s : PSt) : PEv → Prop
+  | .opts c => t < c.exp ∧ ∀ x ∈ s.chs, x.exp ≤ t → x.id ≠ c.id
+  | .reg _ _ r | .assert _ r => ∀ x ∈ s.chs, x.exp ≤ t → x.id = r.ch → x.exp ≤ t'
+  | .delete _ _ | .cut _ _ | .cutS _ _ => True
+
+theorem consume_prune (t : ℕ) (s : PSt) (b : ℕ) (σ : Option ℕ) (r : Resp) :
+    consume (pruneCh t s) b σ r = (consume s b σ r).filter (fun c => decide (t < c.exp)) := by
+  simp only [consume, pruneCh]
+  generalize hf : (fun c : Ch => if c.id == r.ch && c.bind == b && c.sess == σ then { c with used := true } else c) = f
+  have he : ∀ c, (f c).exp = c.exp := fun c => by subst hf; dsimp only; split <;> rfl
+  induction s.chs with
+  | nil => rfl
+  | cons x l ih => by_cases hx : t < x.exp <;> simp [List.filter_cons, hx, he, ih]
+
+theorem chOk_prune {t t' : ℕ} {s : PSt} {p : Purpose} {b : ℕ} {σ : Option ℕ} {r : Resp}
+    (h : ∀ x ∈ s.chs, x.exp ≤ t → x.id = r.ch → x.exp ≤ t') :
+    chOk (pruneCh t s) p b σ r t' = chOk s p b σ r t' := by
+  simp only [chOk, pruneCh]
+  rw [Bool.eq_iff_iff, List.any_eq_true, List.any_eq_true]
+  refine ⟨fun ⟨x, hx, hg⟩ => ⟨x, (List.mem_filter.1 hx).1, hg⟩, fun ⟨x, hx, hg⟩ => ⟨x, ?_, hg⟩⟩
+  refine List.mem_filter.2 ⟨hx, decide_eq_true (lt_of_not_ge fun hle => ?_)⟩
+  simp only [Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq] at hg
+  exact absurd (h x hx hle hg.1.1.1.1.1) (not_le.2 hg.2)
+
+theorem regOk_prune {rp : RP} {t t' : ℕ} {s : PSt} {a : ℕ} {p : Pr} {r : Resp}
+    (h : ∀ x ∈ s.chs, x.exp ≤ t → x.id = r.ch → x.exp ≤ t') : regOk rp (pruneCh t s) a p r t' = regOk rp s a p r t' := by
+  simp only [regOk, chOk_prune h]
+  rfl
+
+theorem asOk_prune {rp : RP} {t t' : ℕ} {s : PSt} {b : ℕ} {r : Resp}
+    (h : ∀ x ∈ s.chs, x.exp ≤ t → x.id = r.ch → x.exp ≤ t') : asOk rp (pruneCh t s) b r t' = asOk rp s b r t' := by
+  simp only [asOk, chOk_prune h]
+  rfl
+
+/-- **prune_commutes**. The prune at `t` and an event at `t'` that meets `PruneSafe`: the event accepts the same
+challenge with or without the prune, and pruning after it gives the state it gives after the prune. -/
+theorem prune_commutes (rp : RP) (s : PSt) (t t' : ℕ) (e : PEv) (h : PruneSafe t t' s e) :
+    pact rp (pruneCh t s) t' e = pruneCh t (pact rp s t' e) ∧
+      accepted rp (pruneCh t s) t' e = accepted rp s t' e := by
+  cases e with
+  | opts c =>
+    obtain ⟨hc, hid⟩ := h
+    have hany : (pruneCh t s).chs.any (·.id == c.id) = s.chs.any (·.id == c.id) := by
+      simp only [pruneCh]
+      rw [Bool.eq_iff_iff, List.any_eq_true, List.any_eq_true]
+      refine ⟨fun ⟨x, hx, hg⟩ => ⟨x, (List.mem_filter.1 hx).1, hg⟩, fun ⟨x, hx, hg⟩ => ⟨x, ?_, hg⟩⟩
+      refine List.mem_filter.2 ⟨hx, decide_eq_true (lt_of_not_ge fun hle => hid x hx hle (by simpa using hg))⟩
+    refine ⟨?_, rfl⟩
+    rw [pact_opts, pact_opts, hany]
+    split_ifs
+    · rfl
+    · simp [addCh, pruneCh, List.filter_append, hc]
+  | reg a p r =>
+    refine ⟨?_, by simp only [accepted, regOk_prune h]⟩
+    simp only [pact, regOk_prune h, consume_prune]
+    split_ifs <;> simp [pruneCh, List.filter_append, newCred]
+  | assert b r =>
+    refine ⟨?_, by simp only [accepted, asOk_prune h]⟩
+    simp only [pact, asOk_prune h, consume_prune]
+    split <;> rfl
+  | delete p k =>
+    refine ⟨?_, rfl⟩
+    simp only [pact]
+    rw [show delOk rp (pruneCh t s) p k t' = delOk rp s p k t' from rfl]
+    split_ifs <;> rfl
+  | cut a m => exact ⟨rfl, rfl⟩
+  | cutS a m => exact ⟨rfl, rfl⟩
+
+/-- **prune_commutes_later**. Every event at an instant at or past the prune's meets `PruneSafe`, an insert's two
+conditions aside (a new digest, expiring after the prune's instant). -/
+theorem prune_commutes_later (rp : RP) (s : PSt) (t t' : ℕ) (e : PEv) (ht : t ≤ t')
+    (hi : ∀ c, e = .opts c → t < c.exp ∧ ∀ x ∈ s.chs, x.exp ≤ t → x.id ≠ c.id) :
+    pact rp (pruneCh t s) t' e = pruneCh t (pact rp s t' e) ∧
+      accepted rp (pruneCh t s) t' e = accepted rp s t' e := by
+  refine prune_commutes rp s t t' e ?_
+  cases e with
+  | opts c => exact hi c rfl
+  | reg a p r => exact fun x _ hx _ => hx.trans ht
+  | assert b r => exact fun x _ hx _ => hx.trans ht
+  | delete p k => trivial
+  | cut a m => trivial
+  | cutS a m => trivial
+
+/-- A step keeps every row at or below `t` among the ids `D`, when its insert is not at or below `t`. -/
+theorem pact_old_ids (rp : RP) (s : PSt) (t t' : ℕ) (e : PEv) (D : List ℕ)
+    (hs : ∀ x ∈ s.chs, x.exp ≤ t → x.id ∈ D) (hi : ∀ c, e = .opts c → t < c.exp) :
+    ∀ x ∈ (pact rp s t' e).chs, x.exp ≤ t → x.id ∈ D := by
+  have hcons : ∀ (b : ℕ) (σ : Option ℕ) (r : Resp), ∀ x ∈ consume s b σ r, x.exp ≤ t → x.id ∈ D := by
+    intro b σ r x hx hle
+    obtain ⟨y, hy, rfl⟩ := List.mem_map.1 hx
+    split_ifs at hle ⊢ <;> exact hs y hy hle
+  cases e with
+  | opts c =>
+    rw [pact_opts]
+    split_ifs
+    · exact hs
+    · intro x hx hle
+      rcases List.mem_append.1 hx with hx | hx
+      · exact hs x hx hle
+      · rw [List.mem_singleton.1 hx] at hle; exact absurd hle (not_le.2 (hi c rfl))
+  | reg a p r => simp only [pact]; split_ifs <;> exact hcons _ _ _
+  | assert b r => simp only [pact]; split <;> exact hcons _ _ _
+  | delete p k => simp only [pact]; split_ifs <;> exact hs
+  | cut a m => exact hs
+  | cutS a m => exact hs
+
+/-- **prune_invisible_run**. After a prune at `t`, a run whose events are at instants `≥ t` and whose inserts are of
+digests no pruned row had (`D` holds every id of a row at or below `t`), expiring after their own instant, accepts
+the same challenges as without the prune and ends in the state the run without it ends in, pruned. -/
+theorem prune_invisible_run (rp : RP) (t : ℕ) (D : List ℕ) :
+    ∀ (es : List (ℕ × PEv)) (s : PSt), (∀ x ∈ s.chs, x.exp ≤ t → x.id ∈ D) →
+      (∀ te ∈ es, t ≤ te.1 ∧ ∀ c, te.2 = .opts c → te.1 < c.exp ∧ c.id ∉ D) →
+      prun rp (pruneCh t s) es = pruneCh t (prun rp s es) ∧ accs rp (pruneCh t s) es = accs rp s es
+  | [], _, _, _ => ⟨rfl, rfl⟩
+  | te :: es, s, hs, h => by
+    obtain ⟨ht, hi⟩ := h te (by simp)
+    have hi' : ∀ c, te.2 = .opts c → t < c.exp ∧ ∀ x ∈ s.chs, x.exp ≤ t → x.id ≠ c.id := fun c hc =>
+      ⟨ht.trans_lt (hi c hc).1, fun x hx hle he => (hi c hc).2 (he ▸ hs x hx hle)⟩
+    obtain ⟨h1, h2⟩ := prune_commutes_later rp s t te.1 te.2 ht hi'
+    have hs' := pact_old_ids rp s t te.1 te.2 D hs (fun c hc => (hi' c hc).1)
+    obtain ⟨ih1, ih2⟩ := prune_invisible_run rp t D es (pact rp s te.1 te.2) hs' (fun x hx => h x (by simp [hx]))
+    have e1 : prun rp (pruneCh t s) (te :: es) = prun rp (pact rp (pruneCh t s) te.1 te.2) es := rfl
+    have e2 : prun rp s (te :: es) = prun rp (pact rp s te.1 te.2) es := rfl
+    refine ⟨by rw [e1, e2, h1, ih1], ?_⟩
+    simp only [accs]
+    rw [h2, h1, ih2]
+
+/-- **challenge_once_pruned**. From a state with no challenge row, a run `es1`, a prune at `t`, then a run `es2` at
+instants `≥ t` whose inserts are new digests (no id of a row the prune could see at or below `t`) expiring after
+their instant: the challenges consumed by accepted ceremonies are pairwise distinct. -/
+theorem challenge_once_pruned (rp : RP) (users : ℕ → U) (creds : List Cred) (db : Db) (totp : List Fct) (t : ℕ)
+    (es1 es2 : List (ℕ × PEv))
+    (h : ∀ te ∈ es2, t ≤ te.1 ∧ ∀ c, te.2 = .opts c →
+      te.1 < c.exp ∧ c.id ∉ (prun rp ⟨users, [], creds, db, totp⟩ es1).chs.map Ch.id) :
+    (accs rp ⟨users, [], creds, db, totp⟩ es1 ++
+      accs rp (pruneCh t (prun rp ⟨users, [], creds, db, totp⟩ es1)) es2).Nodup := by
+  have hD : ∀ x ∈ (prun rp ⟨users, [], creds, db, totp⟩ es1).chs, x.exp ≤ t →
+      x.id ∈ (prun rp ⟨users, [], creds, db, totp⟩ es1).chs.map Ch.id := fun x hx _ => List.mem_map_of_mem hx
+  rw [(prune_invisible_run rp t _ es2 _ hD h).2, ← accs_append]
+  exact challenge_once rp users creds db totp (es1 ++ es2)
+
+/-- Witness (non-vacuity of `prune_commutes`): rows 11 (expires 50) and 12 (expires 90) of attempt 3, a prune at 60
+that deletes 11 (and the spent registration challenge 10, expired at 50) and keeps 12. An assertion at 70 on 12 is accepted with or without the prune; one on 11 is refused
+either way (expired); an insert of a new digest 13 at 60 commutes with it. -/
+theorem prune_witness :
+    let s := addCh ⟨12, .auth, 3, 90, false, none⟩ (addCh ⟨11, .auth, 3, 50, false, none⟩ (prun rp0 p0 regEvs))
+    let r12 : Resp :=
+      { ch := 12, typ := .auth, origin := 1, hash := 9, cid := 5, key := 77, be := true, bs := true, handle := some 1 }
+    let r11 : Resp := { r12 with ch := 11 }
+    (pruneCh 60 s).chs.map Ch.id = [12] ∧
+      accepted rp0 (pruneCh 60 s) 70 (.assert 3 r12) = some 12 ∧ accepted rp0 s 70 (.assert 3 r12) = some 12 ∧
+      accepted rp0 (pruneCh 60 s) 70 (.assert 3 r11) = none ∧ accepted rp0 s 70 (.assert 3 r11) = none ∧
+      (pact rp0 (pruneCh 60 s) 60 (.opts ⟨13, .auth, 4, 100, false, none⟩)).chs =
+        (pruneCh 60 (pact rp0 s 60 (.opts ⟨13, .auth, 4, 100, false, none⟩))).chs := by
+  decide
+
+/-- Control (a prune ahead of a ceremony serialized after it): row 11 expires at 50; the assertion at 40 is inside
+its expiry and accepted without the prune; after a prune at 60 it is refused. So a spend that began before the prune
+committed must not answer from that early read: it is refused or runs again at a later instant. -/
+theorem prune_ahead_loses_valid :
+    let s := addCh ⟨11, .auth, 3, 50, false, none⟩ (prun rp0 p0 regEvs)
+    let r : Resp :=
+      { ch := 11, typ := .auth, origin := 1, hash := 9, cid := 5, key := 77, be := true, bs := true, handle := some 1 }
+    accepted rp0 s 40 (.assert 3 r) = some 11 ∧ accepted rp0 (pruneCh 60 s) 40 (.assert 3 r) = none := by
+  decide
+
+/-- Control (a pruned digest inserted again): challenge 11 is spent at 4, pruned at 60, inserted again at 61 and
+spent again: it serves two ceremonies. Without the prune the second insert is refused (the UNIQUE index) and so is
+the second spend. The guard is a new digest per insert, not the index. -/
+theorem pruned_digest_serves_twice :
+    let r : Resp :=
+      { ch := 11, typ := .auth, origin := 1, hash := 9, cid := 5, key := 77, be := true, bs := true, handle := some 1 }
+    let s := prun rp0 p0 (regEvs ++ [(3, .opts ⟨11, .auth, 3, 50, false, none⟩), (4, .assert 3 r)])
+    accs rp0 p0 (regEvs ++ [(3, .opts ⟨11, .auth, 3, 50, false, none⟩), (4, .assert 3 r)]) = [10, 11] ∧
+      accs rp0 (pruneCh 60 s) [(61, .opts ⟨11, .auth, 3, 100, false, none⟩), (62, .assert 3 r)] = [11] ∧
+      accs rp0 s [(61, .opts ⟨11, .auth, 3, 100, false, none⟩), (62, .assert 3 r)] = [] := by
   decide
 
 end Z0laws.Passkey
