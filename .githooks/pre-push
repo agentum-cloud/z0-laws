@@ -4,6 +4,11 @@ set -e
 # A push from a linked worktree exports GIT_DIR/GIT_WORK_TREE; unset them so this hook checks this repository.
 unset GIT_DIR GIT_WORK_TREE
 cd "$(git rev-parse --show-toplevel)"
+missing=$(for f in Z0laws/*.lean; do m=$(basename "$f" .lean); grep '^|' README.md | grep -qF "\`$m\`" || echo "$m"; done)
+if [ -n "$missing" ]; then
+  echo "pre-push: README.md lists no row for:" $missing >&2
+  exit 1
+fi
 lake build
 if grep -rn --include=*.lean -E '\bsorry\b|\badmit\b|\baxiom\b|native_decide' Z0laws Z0laws.lean; then
   echo "pre-push: sorry, admit, axiom or native_decide found" >&2

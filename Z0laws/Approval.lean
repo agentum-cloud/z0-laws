@@ -42,8 +42,8 @@ Finding: the proposed rule (deny `created_by`, `updated_by` and the chain)
 does not close the edit door (`edit_door`, `edit_door_unstamped`). The law holds with the set of EVERY writer of the
 record and its lines since creation, chains included, never reset by a reject (`reset_door`). The mechanism modeled:
 the set lives on the aggregate root, appended in the root's own writes and in the UPDATE that `Part()` makes for each
-line write, so it adds no row, no lock and no conflict. `contrib/history` is not the source (optional, after 0.3.0,
-one table per type, it records `z0.actor` only).
+line write, so it adds no row, no lock and no conflict. The audit trail (`contrib/audit`) is not the source: it is
+optional, and no core path reads it.
 
 What it does NOT say: who may approve at all (the approver's grant is `Grants`); that the lines the approver saw are
 the lines approved (`Seams.approval_binds_aggregate`); anything about two records or a write through `Request.Via`

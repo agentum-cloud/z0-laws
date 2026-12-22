@@ -14,9 +14,10 @@ also be made by another owner's action or an unowned one: the same To on its fie
 or the same Input field.
 
 Model.
-* A record is a list of values (`val r f`, absent = 0). A move (`Mv`) is Go's `model.Move`: a name, its Enum field
-  (`none`: an action with no Enum), its To (`none`: MoveAny), From, Input. A schema (`Sch`) is a resource's moves, its
-  Defaults and its Enum values. `Mv.makes` is `Move.Makes`; `derive` is `Resource.Derive` (move.go:67-100) with its
+* A record is a list of values (`val r f`, absent = 0). A move (`Mv`) is Go's `model.Action`: a name, its Enum field
+  (`none`: an action with no Enum, Go's `Act(name)` with no `Sets`), its To (`none`: a MoveAny, Go's `Act(name).Sets(f)`;
+  else a MoveTo, `Act(name).Sets(f, To)`), From, Input. A schema (`Sch`) is a resource's moves, its
+  Defaults and its Enum values. `Mv.makes` is `Action.Makes`; `derive` is `Resource.Derive` (`model/action.go`) with its
   errors as `none`: the edges the write makes (`made`), two fields refused, a named action with no Enum refused when an
   edge is made, a named Enum action refused when not made; the answer is the first MoveTo made, else the first made; a
   name the resource does not declare is none. A create derives nothing (a0).
@@ -26,7 +27,7 @@ Model.
 * z0's judge (`guardedE`, `ruleScope`'s stages): the key check of L4 on the op and the derived action (`keyStage`),
   Derive's errors and the 404 of a write with no old record that is not the create op `cr` (`dStage`), the effect
   check (`fxStage`: for each Only action whose owner the request is not, `strictOk` on its Enum field, `immOk` on each
-  Input), then ANY rows. `strictOk` is `StrictFault` (move.go:105-127), except that its stale step (a value no longer
+  Input), then ANY rows. `strictOk` is `StrictFault` (`model/action.go`), except that its stale step (a value no longer
   in the Enum back to the Default) is no path to an Only action whose To is the Default. `immOk` is Immutable,
   except that a create sets an Only action's Input only to its Default or empty. a0's judge (`guarded0`) has no
   effect check; `wk = true` is the weaker reading of W1, W2 and D1 the controls run (on a change, an Input compared
@@ -49,7 +50,7 @@ Laws.
 * `owner_judge_unchanged`: a request that is the owner of every Only action of the resource is judged as a0 judged it.
   Witness `only_effect_witness`: `reopen` (not Only) stays open to Alice under allow-all and closed under a denying
   row; Alice's close by PATCH, create born closed, PATCH of `ref`, a Hook's Writer closing a chore, a flow step's
-  close: all refused; module 7's Dos (AsModule, AsModuleFor Alice) close a chore, and its Hook-inner close commits;
+  close: all refused; module 7's Dos (AsHandler, AsHandlerFor Alice) close a chore, and its Hook-inner close commits;
   the witness schema meets `wf`, and the module's committed entry holds close's effect (the law's part (2) is not empty).
 
   Witnesses `put_restore_witness` (PUT and restore) and `partial_owner_witness`.
@@ -58,7 +59,7 @@ Controls (each a weaker rule that leaks).
 * `key_only_leaks` (a0, the key guard alone): E2, Alice's create born closed commits; E3, her PATCH of `ref` commits;
   her create at a non-Default value of an Only MoveAny's field commits.
 * `no_new_check_leaks` (the effect check without `New`), each leak on the schema whose `¬ wfRes` it proves, each
-  failing one clause of `wfEdge` and accepted by Go's `checkMoves`: an unowned `shut` open to closed (close's To); an
+  failing one clause of `wfEdge` and accepted by Go's `checkActions`: an unowned `shut` open to closed (close's To); an
   unowned MoveAny `set` of the field; an unowned `note` with `ref` as Input; with an Only MoveAny `setO`, an unowned
   `start` of its field. So `wfEdge` reads "the same To" as the rule says, and for an Only MoveAny every other
   action of its field must be the same owner's: the effect of a MoveAny is any change.
@@ -118,11 +119,11 @@ Model. An Only owner is a sum (`Own`): a handler, or `route`; the assembly adds 
 Digest resource (`OnlyR`). A write (`RW`) carries its record's id and the core bit of `actionMark`, a mark naming one
 record (res, id). The owner the request is for one write (`ownerOf`) is the route when the write is the route's
 (`routed`: an outer write, not a Hook's, whose mark names its own record), else `req.Handler`; the rows see the request
-unchanged. `Entry` is how a write enters: a body's write (no mark), OpMove (`withAction`, no core bit), or OpActivate,
+unchanged. `Entry` is how a write enters: a body's write (no mark), OpAction (`withAction`, no core bit), or OpActivate,
 `activatedAtCreate` and the probe's activate (the core bit on their record). `guardedR` is `guardedE` with `ownerOf`.
 Laws. `only_effect_r` (L4b's part (1), any owner); `activate_is_only`: with the entry and `New`, a write that is not
 the route's and leaves the record at the activate's To is refused, for ANY rows; `hook_write_not_routed`,
-`other_record_not_routed`, `routed_only_activate`, `entry_not_activate_refused` (OpMove included);
+`other_record_not_routed`, `routed_only_activate`, `entry_not_activate_refused` (OpAction included);
 `only_effect_do`, `activate_by_route_do` (a committed Do); `wf_activate_same_to` (the New rule z0 deletes, derived
 from `wfEdge`); `op_claim_kills_activate` (why New refuses a handler's `{res, patch}` claim: the activate could never
 run); `lift_agrees` (the judge is `guardedR` on this module's `Only` for every write that is not the route's, so every
@@ -163,7 +164,7 @@ def val (r : Rec) (f : Nat) : Nat := r.getD f 0
 D1). -/
 def opt (r : Rec) (f : Nat) : Option Nat := r[f]?
 
-/-- Go's `model.Move`: `field` none is an action with no Enum; `to` none is a MoveAny. -/
+/-- Go's `model.Action`: `field` none is an action with no Enum; `to` none is a MoveAny. -/
 structure Mv where
   name : Nat
   field : Option Nat
@@ -186,7 +187,7 @@ structure EW where
   named : Option Nat
 deriving DecidableEq
 
-/-- `Move.Makes`. -/
+/-- `Action.Makes`. -/
 def Mv.makes (b : Mv) (x y : Nat) : Bool :=
   decide (y ≠ x) && (match b.tgt with | none => true | some t => decide (y = t) && decide (x ∈ b.frm))
 
@@ -646,7 +647,7 @@ def sCl : WS := [(6, [2, 0, 0, 0])]
 
 /-- Witness (the Go tests G19 to G24): the schema meets `New`; under allow-all, Alice (`As(alice)`, as her
 route) cannot close a chore by PATCH, create one born closed, PATCH its `ref`, or close one through a Hook's Writer;
-z0_flow's own write-back cannot close one; module 7's `AsModule` and `AsModuleFor` Dos close one, and its Hook-inner close commits,
+z0_flow's own write-back cannot close one; module 7's `AsHandler` and `AsHandlerFor` Dos close one, and its Hook-inner close commits,
 an entry holding close's effect; Alice reopens a closed chore under allow-all (`reopen` is not Only), not under a row
 that refuses it, and creates a chore at the Default with `ref` left empty. -/
 theorem only_effect_witness :
@@ -687,7 +688,7 @@ theorem key_only_leaks :
   decide
 
 /-- Control (the effect check without `New`), each leak on the schema whose `¬ wfRes` it proves, each schema failing
-one clause of `wfEdge` only and accepted by Go's `checkMoves`: an unowned `shut` (open to closed, close's To) is what
+one clause of `wfEdge` only and accepted by Go's `checkActions`: an unowned `shut` (open to closed, close's To) is what
 Alice's PATCH open to closed derives (`a.tgt ≠ b.tgt`); an unowned MoveAny `set` makes that PATCH too (`b.tgt ≠ none`);
 an unowned `note` whose Input is `ref` lets her name it and change `ref` (the Input clause); with an Only MoveAny
 `setO`, her PATCH open to doing derives the unowned `start` (`a.tgt ≠ none`). Each record holds an Only(7) effect. -/
@@ -825,7 +826,7 @@ def OnlyR.enc (o : OnlyR) : Only := ⟨fun r p => (o.op r p).map Own.code, fun r
 /-- L4b's `Only`: every owner a handler. -/
 def OnlyR.lift (o : Only) : OnlyR := ⟨fun r p => (o.op r p).map .handler, fun r a => (o.act r a).map .handler⟩
 
-/-- A write with its record's id and the core bit of its context's `actionMark` (engine/move.go:19), which names one
+/-- A write with its record's id and the core bit of its context's `actionMark` (`engine/action.go`), which names one
 record (res, id); `none` when the context carries none. -/
 structure RW where
   w : EW
@@ -834,7 +835,7 @@ structure RW where
 deriving DecidableEq
 
 /-- The write is the route's: not a Hook's write (`runQueue` and `withoutChain` clear the mark), and the mark names this
-write's own record (`named`, engine/move.go:26-32). -/
+write's own record (`named`, `engine/action.go`). -/
 def routed (via : Option RW) (x : RW) : Bool := via.isNone && decide (x.mark = some (x.w.res, x.id))
 
 /-- The owner the request is for this write: the route if the write is the route's, else its handler (`req.Handler`). -/
@@ -923,7 +924,7 @@ theorem only_effect_r (sch : Nat → Sch) (get : St → RW → Option Rec) (o : 
   exact hq (by rw [hc, Own.code_inj hcm])
 
 /-- Rule ("the activate is Only, owned by core"): with `{res, activate} ↦ route` and `New`, for ANY rows,
-the judge refuses every write that is not the route's (`routed`: a PATCH, a PUT, `Tx.Action` and OpMove, a flow
+the judge refuses every write that is not the route's (`routed`: a PATCH, a PUT, `Tx.Action` and OpAction, a flow
 step's write, a create, a Hook's Writer on that record or on another) and leaves the record at the activate's To from
 another value, or creates it there. -/
 theorem activate_is_only (sch : Nat → Sch) (get : St → RW → Option Rec) (o : OnlyR) (cr : Nat)
@@ -950,7 +951,7 @@ inductive Entry
   /-- A body's write: REST create, PUT, PATCH, delete, restore, a batch item, `z0.Do`'s Create/Update/Patch, a Hook's
   Writer, a flow step's write. It names no action. -/
   | body (w : EW) (id : Nat)
-  /-- OpMove: `POST /{id}/{name}` and `Tx.Action(name)`; `withAction` names the action and never sets the core bit. -/
+  /-- OpAction: `POST /{id}/{name}` and `Tx.Action(name)`; `withAction` names the action and never sets the core bit. -/
   | move (w : EW) (id : Nat)
   /-- OpActivate, `activatedAtCreate`, the probe's activate branch: the core bit on (res, id). -/
   | activate (w : EW) (id : Nat)
@@ -966,7 +967,7 @@ theorem routed_only_activate (e : Entry) (via : Option RW) (h : routed via e.rw 
     via = none ∧ ∃ w id, e = .activate w id := by
   cases e <;> simp_all [Entry.rw, routed]
 
-/-- Rule ("OpMove never carries the route owner"): every entry that is not OpActivate, as an
+/-- Rule ("OpAction never carries the route owner"): every entry that is not OpActivate, as an
 outer write or a Hook's, is refused when it makes the route's action's effect. -/
 theorem entry_not_activate_refused (sch : Nat → Sch) (get : St → RW → Option Rec) (o : OnlyR) (cr : Nat)
     (rows : Stage St RW) (hwf : wf sch o.enc cr) (q : Req) (via : Option RW) (s : St) (e : Entry)
@@ -1020,7 +1021,7 @@ theorem activate_by_route_do {H : Type} (e : Eng St RW H) (sch : Nat → Sch) (g
   simp only [routed, Bool.and_eq_true, Option.isNone_iff_eq_none, decide_eq_true_eq] at h
   exact h
 
-/-- The New rule z0 deletes (model/move.go:206-207, "another action of the activate's field leads to its To"),
+/-- The New rule z0 deletes ("another action of the activate's field leads to its To"),
 derived from `wfEdge`: with `{res, activate} ↦ route` and no other action of the route, every other action of the
 activate's field has a To, and not the activate's. Only :206-207 is derived: `a.tgt ≠ none` follows only when another
 action shares the field, and From holding the Default is not touched, so :200-205 (Strict, the activate names its To,
@@ -1140,7 +1141,7 @@ def noInner : KS → RW → List RW := fun _ _ => []
 /-- Keys 1 and 2, both pending. -/
 def sPend : KS := [((9, 1), [0, 0]), ((9, 2), [0, 0])]
 
-/-- OpActivate of key 1; Alice's PATCH and PUT of key 1 to active; `Tx.Action(activate)` (OpMove) on key 1. -/
+/-- OpActivate of key 1; Alice's PATCH and PUT of key 1 to active; `Tx.Action(activate)` (OpAction) on key 1. -/
 def actK1 : Entry := .activate ⟨9, 2, [1, 0], some 20⟩ 1
 def patchK1 : Entry := .body ⟨9, 2, [1, 0], none⟩ 1
 def putK1 : Entry := .body ⟨9, 3, [1, 0], none⟩ 1
@@ -1158,7 +1159,7 @@ def hookSame : KS → RW → List RW := fun _ x =>
 
 /-- Witness (the Go tests): the schema meets `New`; under allow-all Alice's OpActivate of key 1
 commits, and her create of key 3 then its activate (`activatedAtCreate`) commit; a write holding the activate's
-effect is refused when it is Alice's PATCH, her PUT, her `Tx.Action(activate)` (OpMove), module 7's PATCH, a flow
+effect is refused when it is Alice's PATCH, her PUT, her `Tx.Action(activate)` (OpAction), module 7's PATCH, a flow
 step's PATCH, her create born active, a write whose mark names another record, the activate's Hook's Writer on key 2
 (with the parent's mark, its own, or none), and her PATCH of the name whose Hook's Writer activates key 1; Alice
 revokes an active key (revoke is not Only). -/

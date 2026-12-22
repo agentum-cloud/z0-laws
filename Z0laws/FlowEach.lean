@@ -66,12 +66,12 @@ position at once are not modelled, so "one at a time" is partly by construction 
 late try after a retry opened the next is FlowTry's landing window). The read before a new try has a witness
 (`retry_reads_before_new_try`) and no control here; its control is FlowTry's. The vendor's window, the landing bound and the timing of the read before a new try: `FlowTry`
 (here the vendor never forgets a key and the read is exact and atomic with the retry). Compensation of the completed
-items (`FlowTry` laws 3 to 5 over the item rows). The save checks: at most 16 body steps, no `wait`, `delay` or nested
-`each` (a validator, not a law here). That `ok` is `FlowAuthority`'s judge is a World line. The join outputs `count`
+items (`FlowTry` laws 3 to 5 over the item rows). The save checks: at most 16 body steps, no `wait`, `delay`, nested
+`each` or list step in a body (a validator, not a law here). That `ok` is `FlowAuthority`'s judge is a World line. The join outputs `count`
 and `failed`. Which `$item` fields the snapshot keeps.
 
 The world the Go must make true (each a test).
-* The list is read once as the flow's account; more than `min(z0.flow.each_max, 10000)` items stores the incident
+* The list is read once as the flow's account, every page in one snapshot (one transaction); more than `min(z0.flow.each_max, 10000)` items stores the incident
   `each_too_many` and runs no item, never a prefix (`cut_hides_items`); a setting above 10,000 is refused or capped
   (`no_ceiling_admits`).
 * The snapshot (item ids and the named `$item` fields) is stored on the step row with `if_match` before the first item

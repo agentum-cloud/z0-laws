@@ -5,7 +5,8 @@ a declared schema served as a hypermedia API, with permission tables, an outbox,
 is a theorem about the model z0 implements; z0's tests check the implementation against it. Most laws come with
 witnesses (the law is not vacuous) and controls (a broken engine fails it).
 
-Every module is `Z0laws/<Name>.lean`, imported by `Z0laws.lean`.
+Every module is `Z0laws/<Name>.lean`, imported by `Z0laws.lean`, and listed below: the pre-push hook refuses a module
+the table does not name.
 
 | Group | Modules |
 |---|---|
@@ -13,14 +14,16 @@ Every module is `Z0laws/<Name>.lean`, imported by `Z0laws.lean`.
 | Scopes, grants and principals | `Scopes`, `ScopeCheck`, `ScopeRefusal`, `Actions`, `Controls`, `Grants`, `Approval`, `ApprovalRequest`, `Kinds`, `Delegation`, `Anonymous`, `Public`, `Audience`, `OverridePaths`, `OwnLists`, `Writable`, `Prefix`, `Pages` |
 | Decision tables and conditions | `Tables`, `Sources`, `Records`, `Conditions`, `Cond3`, `Decisions`, `CountRow`, `Engine`, `Path`, `Builtins`, `Intersects`, `SetTheory`, `ValueBounds`, `ValueOut` |
 | Modules and handlers | `ModuleWrite`, `OnlyEffect`, `ConfirmFact`, `HookSetEdit` |
-| Identity and OAuth | `Tokens`, `Otp`, `Throttle`, `SigningKeys`, `Mfa`, `StepUp`, `Session`, `SessionRecord`, `SessionAsk`, `IdentityPredicates`, `IdentityWrites`, `Offboard`, `Invite`, `Accounts`, `CredTx`, `Passkey`, `Logout`, `OAuth`, `OAuthSpec`, `OidcScope` |
+| Identity and OAuth | `Tokens`, `RefreshLimits`, `Otp`, `Throttle`, `SigningKeys`, `Mfa`, `StepUp`, `Session`, `SessionRecord`, `SessionAsk`, `IdentityPredicates`, `IdentityWrites`, `Offboard`, `Invite`, `Accounts`, `CredTx`, `Passkey`, `Logout`, `OAuth`, `OAuthSpec`, `OidcScope`, `Chunks` |
 | Outbox, runner and flow | `Outbox`, `OutboxRows`, `Runner`, `Instances`, `Agents`, `Flow`, `FlowAuthority`, `Schedule`, `FlowTry`, `FlowSettle`, `FlowMoves`, `FlowMoves2`, `FlowSteps`, `FlowExpect`, `FlowTrigger`, `FlowWait`, `FlowDecide`, `FlowEach`, `FlowMask`, `FlowAt` |
 | Settings | `Settings`, `SettingsApproval`, `Narrowing` |
 | Files and JSON | `Files`, `Json` |
 | Business arithmetic | `Ledger`, `LedgerPeriods`, `Rounding`, `Sequence`, `Closure` |
 
 Names: z0's Go renamed `Move` to `Action` (`z0.Act`) and `Module` to `Handler` (`AsModule` to `AsHandler`,
-`AsModuleFor` to `AsHandlerFor`); the laws keep `Move`, `Act`, `Handle`, `asModule` and `asModuleFor`.
+`AsModuleFor` to `AsHandlerFor`); the laws keep `Move`, `Act`, `Handle`, `asModule` and `asModuleFor`. A law's
+`MoveTo(name, f).From(..)` is Go's `z0.Act(name).Sets(f, to).From(..)` and its `MoveAny(name, f)` is
+`z0.Act(name).Sets(f)`; a law's Rule is z0's permission table.
 
 ## Build
 

@@ -3,8 +3,9 @@ import Mathlib.Tactic
 /-!
 # Actions: declared moves of an Enum field, derived from every write; Strict on any field
 
-A schema declares, for some Enum fields `f` over values `V`, a table of moves: `MoveTo(name, f).From(a, ...)` with a
-target `To`, and `MoveAny(name, f)` (any From, the To is the body's value, the Rule decides who). The field has its
+A schema declares, for some Enum fields `f` over values `V`, a table of moves: a MoveTo, Go's
+`Act(name).Sets(f, To).From(a, ...)`, and a MoveAny, Go's `Act(name).Sets(f)` (any From, the To is the body's value, the
+Rule decides who). The Rule is z0's permission table, modelled as any allow or deny. The field has its
 `Values`, a `Default` and may be `Strict`. A write is an arbitrary body applied to the old values (a PATCH merge, a PUT
 with its defaults filled, a batch item); the Hook may rewrite it. The engine DERIVES the move from the final (old, new)
 of every write, on every route, after the Hook and before the Rule: a changed field of a
@@ -46,13 +47,13 @@ Laws.
   carries `m`'s name; `outbox_names_the_move`: an event naming `m` moved `m`'s field from From to To.
 * `immutable_only_by_named_input`: with `checkImmutable` on the Hook's answer skipping the Input of the move
   the command names (`engineI`), a committed change of an Immutable field came by a route (`POST /{id}/{name}`,
-  `Tx.Move`) naming a move whose Input holds it; `unnamed_keeps_immutable`: a PATCH, PUT, batch item or Hook's Writer
+  `Tx.Action`) naming a move whose Input holds it; `unnamed_keeps_immutable`: a PATCH, PUT, batch item or Hook's Writer
   write keeps every Immutable field, whatever move its values derive and whatever its Hook answers;
-  `named_body_sets_input`: `OpMove`'s body changes only the action's Input and its field, and for an action of no
+  `named_body_sets_input`: `OpAction`'s body changes only the action's Input and its field, and for an action of no
   Enum (`Act.plain`, z0's `z0.Act(name)` with no `Sets`) its Input alone. Witnesses `immutable_witness`,
   `plain_action_witness` (`verify`, of no Enum, opens the note through its Input; the PATCH of the same values is
   refused); controls `immutable_controls` (`engineD` skips the derived move's Input: a PATCH opens the field;
-  `engineB` checks the body before the Hook: the Hook opens it) and `loose_body_control` (`OpMove` with no Input
+  `engineB` checks the body before the Hook: the Hook opens it) and `loose_body_control` (`OpAction` with no Input
   check: `verify` sets the status). Not modelled: the create (an Immutable field is set there); the Action the Rule
   and the event see for a plain action (Go's `Derive` returns the route's name; the model's `actOf` gives none, so
   `outbox_action` says nothing of it); the codes (`immutable` and `hook_refused` are both the model's `invalid`).
@@ -94,13 +95,13 @@ The world the Go must make true (each is a hypothesis or a premise of the model,
 * a /batch is atomic: its items are consecutive steps of the record, an aborted batch contributes none;
 * a SQL write outside the engine is outside every law here;
 * the codes are labels: the model's Hook refusal "invalid" is z0's 422 `hook_refused`;
-* (L1) the named-move mark is set only by `OpMove` (route and `Tx.Move`), is one write's (a Hook's Writer write and a
+* (L1) the named-move mark is set only by `OpAction` (route and `Tx.Action`), is one write's (a Hook's Writer write and a
   question do not inherit it), and `checkImmutable` runs after the Hook on every write, a Hook-inner one included;
-  `checkMoves` no longer refuses an Immutable Input;
-* (L1, `flds`) `checkImmutable` walks EVERY declared field of the resource, and `OpMove` refuses every body key outside
+  `checkActions` no longer refuses an Immutable Input;
+* (L1, `flds`) `checkImmutable` walks EVERY declared field of the resource, and `OpAction` refuses every body key outside
   the Input (an `unknown_field` for a key of no field too): the laws quantify over `flds`, and a field left out of it
   is opened by a PATCH;
-* (L1, the named move) `checkMoves` refuses a write that is not the move the route names (`Derive`'s `want`: the From
+* (L1, the named move) `checkActions` refuses a write that is not the move the route names (`Derive`'s `want`: the From
   of a MoveTo, a MoveAny that changes its field; z0 keeps it for a named action). The model's `routeOk` checks only
   From, so a named route whose Hook makes another move commits here; the Immutable skip relies on that Go check to
   keep the opened field the named action's.
@@ -130,7 +131,7 @@ namespace Z0laws.Actions
 abbrev Actor := Nat
 abbrev Name := String
 
-/-- `MoveTo(name, field).From(frm...)` with target `to`. -/
+/-- A MoveTo, Go's `Act(name).Sets(field, to).From(frm...)`. -/
 structure Move (F V : Type) where
   name : Name
   field : F
@@ -1148,7 +1149,7 @@ def immHook (flds : List F) (imm : F → Bool) (ins : Inputs F) (pick : (F → V
   fun a o r => (h a o r).bind fun n => if immOk flds imm ins (pick o n) o n then some n else none
 
 /-- z0: the check skips the Input of the move the command NAMES (its route: `POST /{id}/{name}` or
-`Tx.Move`, Go's `wantKey`), never of a move derived from the values. A 400 `immutable` is the model's `invalid`. -/
+`Tx.Action`, Go's `actionKey`), never of a move derived from the values. A 400 `immutable` is the model's `invalid`. -/
 def engineI (flds : List F) (imm : F → Bool) (ins : Inputs F) (c : Conf F V) (cmd : Cmd F V) (now : Nat)
     (σ : St F V) : Out F V :=
   engine { c with hook := immHook flds imm ins (fun _ _ => cmd.route.map Act.name) c.hook } cmd now σ
@@ -1165,7 +1166,7 @@ theorem engine_hook {c : Conf F V} {cmd : Cmd F V} {now : Nat} {σ : St F V} {r 
       split_ifs at h
       all_goals first | (cases h; done) | (cases h; simp_all)
 
-/-- Rule: "an Immutable field changes only by a move that is named (route, `Tx.Move`) and whose Input holds
+/-- Rule: "an Immutable field changes only by a move that is named (route, `Tx.Action`) and whose Input holds
 it, never by a derived move; it covers the Hook's changes". A committed write that ends with another value of an
 Immutable field than the record had, whatever its body and its Hook, came by a command whose route names a move with
 that field in its Input. -/
@@ -1198,13 +1199,13 @@ theorem unnamed_keeps_immutable (flds : List F) (imm : F → Bool) (ins : Inputs
   obtain ⟨a, ha, -⟩ := immutable_only_by_named_input flds imm ins c cmd now σ h f hf hi hne
   simp [hr] at ha
 
-/-- `OpMove` (`engine/move.go`): the body may name only the move's Input, else 400 `unknown_field` (a MoveAny's value
+/-- `OpAction` (`engine/action.go`): the body may name only the move's Input, else 400 `unknown_field` (a MoveAny's value
 of its field is its To, carried by `Act.any`); the command is the action route's. -/
 def opMove (flds : List F) (ins : Inputs F) (actor : Actor) (a : Act F V) (inp : F → Option V) (v : Nat) :
     Option (Cmd F V) :=
   if flds.all fun g => (inp g).isNone || decide (g ∈ ins a.name) then some (actionCmd actor a inp v) else none
 
-/-- Rule (the body): "a named move's body sets only its Input, plus its Field": the command `OpMove` makes
+/-- Rule (the body): "a named move's body sets only its Input, plus its Field": the command `OpAction` makes
 names the action, and its body keeps every declared field that is neither the action's field (none for an action of
 no Enum: then the body sets its Input alone) nor in its Input. -/
 theorem named_body_sets_input (flds : List F) (ins : Inputs F) (actor : Actor) (a : Act F V) (inp : F → Option V)
@@ -1225,7 +1226,7 @@ theorem named_body_sets_input (flds : List F) (ins : Inputs F) (actor : Actor) (
     simp [actionCmd, actBody, Act.sets, hne, this]
   | plain n => simp [actionCmd, actBody, Act.sets, this]
 
-/-- `OpMove` with no Input check (the mutant of the body law). -/
+/-- `OpAction` with no Input check (the mutant of the body law). -/
 def opMoveLoose (actor : Actor) (a : Act F V) (inp : F → Option V) (v : Nat) : Option (Cmd F V) :=
   some (actionCmd actor a inp v)
 
@@ -1299,7 +1300,7 @@ theorem plain_action_witness :
     (opMove flds1 ins1 2 (.plain "verify") inpStatus 1).isNone = true := by
   decide
 
-/-- Control (the body): "OpMove with no Input check": the action of no Enum `verify` changes the status, which is
+/-- Control (the body): "OpAction with no Input check": the action of no Enum `verify` changes the status, which is
 neither its field (it has none) nor in its Input; `named_body_sets_input` fails for it. -/
 theorem loose_body_control :
     (opMoveLoose 2 (.plain "verify" : Act Fld S) inpStatus 1).map (fun cmd => cmd.body (vals .paid) .status) =
@@ -1318,7 +1319,7 @@ def engineS (flds : List F) (imm : F → Bool) (ins : Inputs F) (c : Conf F V) (
     (σ : St F V) : Out F V :=
   engineI flds (fun f => imm f || strictIn c.s f) ins c cmd now σ
 
-/-- A step that names an action whose Input holds `f` (its route: `POST /{id}/{name}`, `Tx.Move`, a /batch operation). -/
+/-- A step that names an action whose Input holds `f` (its route: `POST /{id}/{name}`, `Tx.Action`, a /batch operation). -/
 def namesIn (ins : Inputs F) (f : F) : Step F V → Bool
   | .write cmd _ => cmd.route.any fun a => decide (f ∈ ins a.name)
   | .other _ => false
