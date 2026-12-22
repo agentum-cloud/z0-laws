@@ -59,15 +59,20 @@ transaction each, in their serial order:
   the Go's widen keeps the stored ones); over one at or below the mark it ends it with its tokens and makes the grant
   anew with `sc` alone (in the Go a new row with a new id; here the same id, the old row ended); else it makes it.
 * `issue gid` (`issueW`): a code or a refresh: a token on the grant `gid`, carrying its scopes, when it is usable.
+* `drop c t` (`dropW`): the hourly prune deletes the client's mark (read as none, `0`: `unmark`) when, read in its own
+  transaction, the mark is before `t` and no live grant of the client is at or below it (`pick` empty).
 `usable`: not ended, and its stamp above its client's mark; `listed` (what the account page's list of a person's
 grants, `grantsSQL`, shows as live): the same read. The flags of `Cfg` off are the controls' designs: `readMark` (the readers read the mark), `listMark` (the account
 page's list reads it), `floor`, `endTokens` (the first transaction ends the tokens), `refuseAtMark`, `endStale` (a consent over a
-stale grant makes it anew; off, it widens it as `writeGrant` does today).
+stale grant makes it anew; off, it widens it as `writeGrant` does today), `dropReads` (the delete reads its condition in
+its own transaction).
 
-Laws (`design`, every flag on).
+Laws (`design`, every flag on). Every run below may hold deletes of marks, this client's included.
 * `above_mark_new`: after the mark and ANY later run (chunks of any part, refused ones, consents, issues, other
-  clients' marks), every grant of the client stamped above its mark carries the stamp of a consent of that run, and
-  each of its scopes was asked by a consent of that run (`stamps c es`, `scopes c es`).
+  clients' marks, deletes of marks), every live grant of the client stamped above its mark carries the stamp of a
+  consent of that run, and each of its scopes was asked by a consent of that run (`stamps c es`, `scopes c es`). The
+  proof's invariant (`Phase`): while the mark stands, every grant at or below the stamps before it or new; once the
+  delete has run, every live grant new (`New`), kept by every transaction (`new_step`).
 * `marked_needs_new_consent`: so every usable grant of the client does: no consent of before, and no scope consented
   to the old document, answers a code, at every state of the pass, half done or stopped.
 * `marked_unlisted`: and every grant the account page's list shows as live does: a grant at or below the mark is not
@@ -79,8 +84,17 @@ Laws (`design`, every flag on).
 * `pass_converges`: the pass that ends the first `n ≥ 1` picked grants a chunk at a time leaves nothing picked after
   as many chunks as there were picked grants, from ANY state (a pass begun after a crash or a refusal included).
 * `pick_steady`: no transaction but a new mark of the client adds to what is picked: a consent racing the pass is
-  above the mark (refused at or below it) and ends what it replaces, so no chunk ends it. With `chunk_pick` this is
-  the pass's convergence while other writers act between its chunks (not stated as one theorem).
+  above the mark (refused at or below it) and ends what it replaces, so no chunk ends it; the delete runs only when
+  nothing is picked and leaves nothing picked. With `chunk_pick` this is the pass's convergence while other writers act
+  between its chunks (not stated as one theorem).
+* `drop_same_reads`: once no live grant of the client is at or below its mark, every read of a grant answers the same
+  with the mark and without it: usable (the code's issue, the refresh), listed, picked, widened.
+* `drop_same_step`: so every transaction writes the same grants and tokens with the mark and without it, but one: a
+  consent to the client stamped at or below the deleted mark (a lagging clock) is refused with it and accepted
+  without it (`drop_admits_lagging_consent`). That consent is serialized after the raise, so it is new, and
+  `above_mark_new` holds through it; the difference is liveness only.
+* `drop_same_raise`: a later raise at an instant not before the deleted mark writes the same mark; the delete's
+  condition `mark < t` gives it while the database's clock does not go back.
 Witnesses: `marked_witness` (an old grant refused before any chunk; a consent after the mark makes it anew with the
 new scopes only, and a chunk listed before it that names the grant leaves the new one). Controls:
 `unread_mark_keeps_code` (`readMark` off: after the mark and a chunk of one grant, the other grant answers a code),
@@ -88,11 +102,14 @@ new scopes only, and a chunk listed before it that names the grant leaves the ne
 off: a consent to the new document widens the stale grant and its code carries the scope consented to the old one),
 `tokens_by_chunk_live` (`endTokens` off: a token of a grant not yet ended is live after the mark),
 `mark_without_floor_keeps` (`floor` off: a grant stamped by a leading clock stays usable after the mark),
-`consent_below_mark_grows_pick` (`refuseAtMark` off: a consent at or below the mark adds to the pass's work).
+`consent_below_mark_grows_pick` (`refuseAtMark` off: a consent at or below the mark adds to the pass's work),
+`drop_unread_revives` (`dropReads` off: a delete whose condition was read before a second raise erases the new mark,
+and a grant consented to the second document answers a code). Witness of the delete: `drop_admits_lagging_consent`
+(refused while a grant is live at or below the mark and at an instant not after it; run once the pass is done).
 
 What the Go must satisfy (the Go test list):
-- [ ] the mark lives where the person's cut lives: a row of the module's own schema, never erased while a grant of the
-  client is live, the table `identity.client_marks (client_id text PRIMARY KEY, consents_after timestamptz NOT NULL)`,
+- [ ] the mark lives where the person's cut lives: a row of the module's own schema, erased only by the prune's
+  delete below (never while a live grant of the client is at or below it), the table `identity.client_marks (client_id text PRIMARY KEY, consents_after timestamptz NOT NULL)`,
   read by `identity.client_mark(client_id)` (the shape of `identity.cut`: `coalesce(consents_after, '-infinity')`),
   never on a `client_metadata` row (a drop, an eviction, the cache's prune or core's retention would lose it, and a
   lost mark reads as none); test: the document row evicted and erased in the middle of the pass, the old grants
@@ -133,6 +150,23 @@ What the Go must satisfy (the Go test list):
   `/authorize` of the three persons shows the consent page, every old refresh and access token is refused, the account page
   shows none of the three, and the next prune ends the rest; a consent to the new document after the mark answers a
   code with its own scopes only and no later chunk ends it;
+- [ ] the hourly prune deletes a client's mark in a step of its own: `DELETE FROM identity.client_marks m WHERE
+  m.consents_after < now() AND NOT EXISTS (SELECT 1 FROM oauth_grants g WHERE g.client_id = m.client_id AND <g live>
+  AND g.updated_at <= m.consents_after)`, `<g live>` the very predicate `picked` reads (not ended: the chunk's own
+  test), in a SERIALIZABLE transaction retried on 40001/40P01 (a read decides a write); a failure leaves the mark for
+  the next hour (liveness only). The anomaly it rules out: a raise that commits between the delete's read and its write
+  is lost, and a grant consented to the document before that raise answers a code (`drop_unread_revives`). Under
+  SERIALIZABLE the raise and the delete write the same row: the second is one 40001 and its retry reads the new mark
+  (`dropW`, `drop_same_reads`, `drop_same_step`, `above_mark_new` through deletes). Tests: (a) a client whose pass is
+  done and whose mark is past: the prune deletes it, and before and after it every `/authorize`, code, refresh and the
+  account page answer the same, the old refresh and access tokens stay refused; (b) one live grant at or below the
+  mark (a chunk refused by a row): the mark stays; (c) the mark ahead of `now()` (the floor): it stays; (d) a raise
+  racing the delete (both open, the raise commits first): the delete is one 40001, its retry keeps the new mark, and
+  the grants at or below it stay refused; (e) a consent and a chunk racing the delete: each order commits or retries,
+  and the answers match the serial order; (f) after the delete a new document change raises a mark at `now()` that
+  refuses every grant before it;
+- [ ] the docs say what the delete changes: a consent stamped at or below the deleted mark (a lagging clock) is
+  accepted after it (`drop_admits_lagging_consent`); nothing else answers differently;
 - [ ] the docs say what the floor costs: when a leading clock stamped a grant of the client, the mark is ahead of the
   database's `now()` and every consent to the client is refused until the clocks pass it (liveness only, bounded by
   the clock skew).
@@ -215,6 +249,7 @@ structure Cfg where
   endTokens : Bool := true
   refuseAtMark : Bool := true
   endStale : Bool := true
+  dropReads : Bool := true
 
 def design : Cfg := {}
 
@@ -223,6 +258,7 @@ inductive Ev
   | chunk (c : ℕ) (ids : List ℕ)
   | consent (gid c τ : ℕ) (sc : List ℕ)
   | issue (gid : ℕ)
+  | drop (c t : ℕ)
   deriving DecidableEq, Repr
 
 def setMark (m : ℕ → ℕ) (c v : ℕ) : ℕ → ℕ := fun x => if x = c then v else m x
@@ -280,11 +316,22 @@ def issueW (g : Cfg) (s : St) (gid : ℕ) : St :=
   | some x => { s with toks := s.toks ++ [⟨gid, x.client, x.sc, false⟩] }
   | none => s
 
+/-- The state without the client's mark: its row deleted, read as none (`0`, below every stamp a live grant can carry
+once no live grant is at or below the mark). -/
+def unmark (s : St) (c : ℕ) : St := { s with mark := setMark s.mark c 0 }
+
+/-- The prune's delete of the client's mark at the instant `t`: when, read in its own transaction, the mark is before
+`t` and no live grant of the client is at or below it (`pick` is empty). With `dropReads` off the condition is not read
+in the delete's transaction: the delete of a row whose condition was read before a raise committed. -/
+def dropW (g : Cfg) (s : St) (c t : ℕ) : St :=
+  if !g.dropReads || ((pick s c).isEmpty && decide (s.mark c < t)) then unmark s c else s
+
 def step (g : Cfg) (s : St) : Ev → St
   | .mark c t => markW g s c t
   | .chunk c ids => chunkW s c ids
   | .consent gid c τ sc => consentW g s gid c τ sc
   | .issue gid => issueW g s gid
+  | .drop c t => dropW g s c t
 
 def run (g : Cfg) (s : St) (es : List Ev) : St := es.foldl (step g) s
 
@@ -310,7 +357,18 @@ theorem scopes_cons (c : ℕ) (e : Ev) (es : List Ev) : scopes c (e :: es) = sco
   | consent gid c' τ sc => by_cases h : c' = c <;> simp [scopes, h]
   | _ => simp [scopes]
 
-theorem mark_step (g : Cfg) (s : St) (e : Ev) (c : ℕ) : s.mark c ≤ (step g s e).mark c := by
+@[simp] theorem unmark_grants (s : St) (c : ℕ) : (unmark s c).grants = s.grants := rfl
+
+@[simp] theorem unmark_toks (s : St) (c : ℕ) : (unmark s c).toks = s.toks := rfl
+
+@[simp] theorem dropW_grants (g : Cfg) (s : St) (c t : ℕ) : (dropW g s c t).grants = s.grants := by
+  unfold dropW; split <;> rfl
+
+@[simp] theorem dropW_toks (g : Cfg) (s : St) (c t : ℕ) : (dropW g s c t).toks = s.toks := by
+  unfold dropW; split <;> rfl
+
+/-- No transaction but the delete of the client's own mark lowers it. -/
+theorem mark_step (g : Cfg) (s : St) (e : Ev) (c : ℕ) (he : ∀ t, e ≠ .drop c t) : s.mark c ≤ (step g s e).mark c := by
   cases e with
   | mark c' t =>
     simp only [step, markW, setMark]
@@ -322,10 +380,10 @@ theorem mark_step (g : Cfg) (s : St) (e : Ev) (c : ℕ) : s.mark c ≤ (step g s
   | issue gid =>
     simp only [step, issueW]
     split <;> exact le_refl _
-
-theorem mark_run (g : Cfg) (c : ℕ) : ∀ (es : List Ev) (s : St), s.mark c ≤ (run g s es).mark c
-  | [], _ => le_refl _
-  | e :: es, s => le_trans (mark_step g s e c) (mark_run g c es (step g s e))
+  | drop c' t =>
+    have hc : c ≠ c' := fun h => he t (h ▸ rfl)
+    simp only [step, dropW, unmark]
+    split <;> simp [setMark, hc]
 
 /-- Every grant of the client is stamped at or below `M`, or carries a stamp in `A` and scopes in `B`. -/
 def Inv (c M : ℕ) (A B : List ℕ) (s : St) : Prop :=
@@ -345,6 +403,7 @@ theorem inv_step {c M : ℕ} {A B : List ℕ} {s : St} (e : Ev) (hM : M < s.mark
     inv_mono (fun a ha => List.mem_append_left _ ha) (fun b hb => List.mem_append_left _ hb) h
   cases e with
   | mark c' t => exact hw
+  | drop c' t => intro x hx; rw [step, dropW_grants] at hx; exact hw x hx
   | issue gid =>
     simp only [step, issueW]
     split
@@ -395,11 +454,107 @@ theorem inv_step {c M : ℕ} {A B : List ℕ} {s : St} (e : Ev) (hM : M < s.mark
         subst hc
         exact ⟨by simp [stamps], fun q hq => by simp [scopes, hq]⟩
 
-theorem inv_run {c M : ℕ} : ∀ (es : List Ev) (s : St) (A B : List ℕ), M < s.mark c → Inv c M A B s →
-    Inv c M (A ++ stamps c es) (B ++ scopes c es) (run design s es)
-  | [], s, A, B, _, h => by simpa [stamps, scopes, run] using h
-  | e :: es, s, A, B, hM, h => by
-    have h2 := inv_run es (step design s e) _ _ (lt_of_lt_of_le hM (mark_step design s e c)) (inv_step e hM h)
+/-- Every live grant of the client carries a stamp in `A` and only scopes in `B`. -/
+def New (c : ℕ) (A B : List ℕ) (s : St) : Prop :=
+  ∀ x ∈ s.grants, x.client = c → x.ended = false → x.made ∈ A ∧ ∀ q ∈ x.sc, q ∈ B
+
+/-- While the mark stands above `M`, `Inv`; once it is deleted, `New`. -/
+def Phase (c M : ℕ) (A B : List ℕ) (s : St) : Prop := (M < s.mark c ∧ Inv c M A B s) ∨ New c A B s
+
+/-- No live grant of the client at or below its mark: each live one is above it. -/
+theorem live_above {s : St} {c : ℕ} (hp : pick s c = []) {x : Grant} (hx : x ∈ s.grants) (hc : x.client = c)
+    (he : x.ended = false) : s.mark c < x.made := by
+  by_contra h
+  have hpk : picked s c x = true := by simp [picked, hc, he, not_lt.1 h]
+  have : x.id ∈ pick s c := List.mem_map.2 ⟨x, List.mem_filter.2 ⟨hx, hpk⟩, rfl⟩
+  simp [hp] at this
+
+/-- `New` holds through every transaction of the design, the delete of a mark included. -/
+theorem new_step {c : ℕ} {A B : List ℕ} {s : St} (e : Ev) (h : New c A B s) :
+    New c (A ++ stamps c [e]) (B ++ scopes c [e]) (step design s e) := by
+  have hw : New c (A ++ stamps c [e]) (B ++ scopes c [e]) s := fun x hx hc he =>
+    let ⟨h1, h2⟩ := h x hx hc he
+    ⟨List.mem_append_left _ h1, fun q hq => List.mem_append_left _ (h2 q hq)⟩
+  cases e with
+  | mark c' t => exact hw
+  | drop c' t => intro x hx; rw [step, dropW_grants] at hx; exact hw x hx
+  | issue gid =>
+    simp only [step, issueW]
+    split
+    · exact hw
+    · exact hw
+  | chunk c' ids =>
+    intro x hx hc he
+    obtain ⟨y, hy, rfl⟩ := List.mem_map.1 hx
+    by_cases hh : hit s c' ids y = true
+    · simp [hh] at he
+    · simp only [Bool.not_eq_true] at hh
+      simp only [hh, Bool.false_eq_true, ↓reduceIte] at hc he ⊢
+      exact hw y hy hc he
+  | consent gid c' τ sc =>
+    simp only [step, consentW]
+    split_ifs with h1 h2
+    · exact hw
+    · intro x hx hc he
+      obtain ⟨y, hy, rfl⟩ := List.mem_map.1 hx
+      by_cases hwy : wid design s c' gid y = true
+      · have hw2 := hwy
+        simp only [wid, own, Bool.and_eq_true, beq_iff_eq, Bool.not_eq_true'] at hw2
+        obtain ⟨⟨⟨-, hyc'⟩, hye⟩, -⟩ := hw2
+        simp only [hwy, ↓reduceIte] at hc he ⊢
+        have hcc : c' = c := hyc'.symm.trans hc
+        subst hcc
+        obtain ⟨-, h4⟩ := h y hy hc hye
+        refine ⟨by simp [stamps], fun q hq => ?_⟩
+        rcases List.mem_append.1 hq with hq | hq
+        · exact List.mem_append_left _ (h4 q hq)
+        · exact List.mem_append_right _ (by simp [scopes, hq])
+      · simp only [Bool.not_eq_true] at hwy
+        simp only [hwy, Bool.false_eq_true, ↓reduceIte] at hc he ⊢
+        exact hw y hy hc he
+    · intro x hx hc he
+      rcases List.mem_append.1 hx with hx | hx
+      · obtain ⟨y, hy, rfl⟩ := List.mem_map.1 hx
+        by_cases ho : own c' gid y = true
+        · simp [ho] at he
+        · simp only [Bool.not_eq_true] at ho
+          simp only [ho, Bool.false_eq_true, ↓reduceIte] at hc he ⊢
+          exact hw y hy hc he
+      · simp only [List.mem_singleton] at hx
+        subst hx
+        simp only at hc
+        subst hc
+        exact ⟨by simp [stamps], fun q hq => by simp [scopes, hq]⟩
+
+/-- One transaction of the design keeps `Phase`: a delete of the mark finds every grant at or below `M` ended (it
+reads `pick` empty above `M`), so `Inv` becomes `New`. -/
+theorem phase_step {c M : ℕ} {A B : List ℕ} {s : St} (e : Ev) (h : Phase c M A B s) :
+    Phase c M (A ++ stamps c [e]) (B ++ scopes c [e]) (step design s e) := by
+  rcases h with ⟨hM, hI⟩ | hN
+  · by_cases hd : ∃ t, e = .drop c t
+    · obtain ⟨t, rfl⟩ := hd
+      simp only [step, dropW, show design.dropReads = true from rfl, Bool.not_true, Bool.false_or]
+      split
+      · next hcond =>
+        simp only [Bool.and_eq_true, List.isEmpty_iff] at hcond
+        right
+        intro x hx hc he
+        rcases hI x hx hc with h1 | ⟨h1, h2⟩
+        · exfalso
+          have := live_above hcond.1 hx hc he
+          omega
+        · exact ⟨by simpa [stamps] using h1, fun q hq => by simpa [scopes] using h2 q hq⟩
+      · left
+        refine ⟨hM, inv_mono (fun a ha => List.mem_append_left _ ha) (fun b hb => List.mem_append_left _ hb) hI⟩
+    · simp only [not_exists] at hd
+      exact Or.inl ⟨lt_of_lt_of_le hM (mark_step design s e c (fun t h => hd t h)), inv_step e hM hI⟩
+  · exact Or.inr (new_step e hN)
+
+theorem phase_run {c M : ℕ} : ∀ (es : List Ev) (s : St) (A B : List ℕ), Phase c M A B s →
+    Phase c M (A ++ stamps c es) (B ++ scopes c es) (run design s es)
+  | [], s, A, B, h => by simpa [stamps, scopes, run] using h
+  | e :: es, s, A, B, h => by
+    have h2 := phase_run es (step design s e) _ _ (phase_step e h)
     rw [stamps_cons, scopes_cons, ← List.append_assoc, ← List.append_assoc]
     exact h2
 
@@ -415,21 +570,26 @@ theorem le_stampMax {s : St} {c : ℕ} {y : Grant} (hy : y ∈ s.grants) (hc : y
   le_foldr_max (List.mem_map.2 ⟨y, List.mem_filter.2 ⟨hy, by simp [hc]⟩, rfl⟩)
 
 /-- **above_mark_new**. After the client's mark (`markW`, its first transaction) and ANY later run (chunks of any part,
-refused chunks, consents, issues, other marks), every grant of the client stamped above its mark carries the stamp of
-a consent of that run, and each of its scopes was asked by a consent of that run. -/
+refused chunks, consents, issues, other marks, the prune's delete of this mark or of others), every live grant of the
+client stamped above its mark carries the stamp of a consent of that run, and each of its scopes was asked by a consent
+of that run. Live: once the mark is deleted (read as `0`), an ended grant of the old document is stamped above it; no
+reader reads an ended grant. -/
 theorem above_mark_new (s : St) (c t : ℕ) (es : List Ev) {x : Grant}
-    (hx : x ∈ (run design (markW design s c t) es).grants) (hc : x.client = c)
+    (hx : x ∈ (run design (markW design s c t) es).grants) (hc : x.client = c) (hl : x.ended = false)
     (ha : (run design (markW design s c t) es).mark c < x.made) :
     x.made ∈ stamps c es ∧ ∀ q ∈ x.sc, q ∈ scopes c es := by
   have hm1 : stampMax s c < (markW design s c t).mark c := by
     simp only [markW, setMark, design, ↓reduceIte]
     exact Nat.lt_of_lt_of_le (Nat.lt_succ_self _) (le_trans (le_max_right t _) (le_max_right _ _))
-  have h0 : Inv c (stampMax s c) [] [] (markW design s c t) := fun y hy hyc => Or.inl (le_stampMax hy hyc)
-  have hm2 := mark_run design c es (markW design s c t)
-  rcases inv_run es _ [] [] hm1 h0 x hx hc with h | ⟨h1, h2⟩
-  · exfalso
-    omega
-  · exact ⟨by simpa using h1, fun q hq => by simpa using h2 q hq⟩
+  have h0 : Phase c (stampMax s c) [] [] (markW design s c t) :=
+    Or.inl ⟨hm1, fun y hy hyc => Or.inl (le_stampMax hy hyc)⟩
+  rcases phase_run es _ [] [] h0 with ⟨hM, hI⟩ | hN
+  · rcases hI x hx hc with h | ⟨h1, h2⟩
+    · exfalso
+      omega
+    · exact ⟨by simpa using h1, fun q hq => by simpa using h2 q hq⟩
+  · obtain ⟨h1, h2⟩ := hN x hx hc hl
+    exact ⟨by simpa using h1, fun q hq => by simpa using h2 q hq⟩
 
 /-- **marked_needs_new_consent**. Every usable grant of the client, after its mark and ANY later run, carries the stamp
 of a consent of that run and only scopes asked by consents of that run: no consent of before, and no scope consented to
@@ -438,8 +598,8 @@ theorem marked_needs_new_consent (s : St) (c t : ℕ) (es : List Ev) {x : Grant}
     (hx : x ∈ (run design (markW design s c t) es).grants) (hc : x.client = c)
     (hu : usable design (run design (markW design s c t) es) x = true) :
     x.made ∈ stamps c es ∧ ∀ q ∈ x.sc, q ∈ scopes c es := by
-  apply above_mark_new s c t es hx hc
-  simp only [usable, design, Bool.and_eq_true, Bool.not_true, Bool.false_or] at hu
+  simp only [usable, design, Bool.and_eq_true, Bool.not_true, Bool.false_or, Bool.not_eq_true'] at hu
+  apply above_mark_new s c t es hx hc hu.1
   have h2 := of_decide_eq_true hu.2
   rw [hc] at h2
   exact h2
@@ -450,8 +610,8 @@ theorem marked_unlisted (s : St) (c t : ℕ) (es : List Ev) {x : Grant}
     (hx : x ∈ (run design (markW design s c t) es).grants) (hc : x.client = c)
     (hl : listed design (run design (markW design s c t) es) x = true) :
     x.made ∈ stamps c es ∧ ∀ q ∈ x.sc, q ∈ scopes c es := by
-  apply above_mark_new s c t es hx hc
-  simp only [listed, design, Bool.and_eq_true, Bool.not_true, Bool.false_or] at hl
+  simp only [listed, design, Bool.and_eq_true, Bool.not_true, Bool.false_or, Bool.not_eq_true'] at hl
+  apply above_mark_new s c t es hx hc hl.1
   have h2 := of_decide_eq_true hl.2
   rw [hc] at h2
   exact h2
@@ -481,6 +641,7 @@ theorem ended_step (g : Cfg) (s : St) (e : Ev) {i : ℕ} {k : Tok} (hk : s.toks[
     · have hi : i < s.toks.length := (List.getElem?_eq_some_iff.1 hk).1
       exact ⟨k, by simp [List.getElem?_append_left hi, hk], he⟩
     · exact ⟨k, hk, he⟩
+  | drop c t => exact ⟨k, by rw [step, dropW_toks]; exact hk, he⟩
 
 theorem ended_run (g : Cfg) : ∀ (es : List Ev) (s : St) {i : ℕ} {k : Tok}, s.toks[i]? = some k → k.ended = true →
     ∃ k', (run g s es).toks[i]? = some k' ∧ k'.ended = true
@@ -597,6 +758,106 @@ theorem pick_steady (s : St) (c : ℕ) (e : Ev) (he : ∀ t, e ≠ .mark c t) :
     revert hx hp
     simp only [step, issueW]
     split <;> exact fun hx hp => ⟨x, ⟨hx, hp⟩, rfl⟩
+  | drop c' t =>
+    rw [step, dropW_grants] at hx
+    refine ⟨x, ⟨hx, ?_⟩, rfl⟩
+    have hm : (step design s (.drop c' t)).mark c = s.mark c ∨ (step design s (.drop c' t)).mark c = 0 := by
+      simp only [step, dropW, unmark]
+      split
+      · simp only [setMark]; split_ifs <;> simp
+      · simp
+    simp only [picked, Bool.and_eq_true, decide_eq_true_eq] at hp ⊢
+    obtain ⟨h1, h2⟩ := hp
+    refine ⟨h1, ?_⟩
+    rcases hm with h | h <;> rw [h] at h2 <;> omega
+
+theorem any_congr' {α : Type} {l : List α} {p q : α → Bool} (h : ∀ a ∈ l, p a = q a) : l.any p = l.any q := by
+  induction l with
+  | nil => rfl
+  | cons a l ih => simp only [List.any_cons, h a (by simp), ih (fun b hb => h b (by simp [hb]))]
+
+theorem find?_congr' {α : Type} {l : List α} {p q : α → Bool} (h : ∀ a ∈ l, p a = q a) : l.find? p = l.find? q := by
+  induction l with
+  | nil => rfl
+  | cons a l ih => simp only [List.find?_cons, h a (by simp), ih (fun b hb => h b (by simp [hb]))]
+
+/-- Under the delete's condition, a live grant compares the same with its client's mark and without it. -/
+theorem unmark_lt {s : St} {c : ℕ} (hp : pick s c = []) {x : Grant} (hx : x ∈ s.grants) (he : x.ended = false) :
+    (unmark s c).mark x.client < x.made ↔ s.mark x.client < x.made := by
+  by_cases h : x.client = c
+  · have := live_above hp hx h he
+    simp only [unmark, setMark, h, ↓reduceIte]
+    constructor <;> intro <;> omega
+  · simp [unmark, setMark, h]
+
+/-- **drop_same_reads**. Once no live grant of the client is at or below its mark (`pick` empty, the delete's
+condition), every read of a grant answers the same with the mark and without it (`unmark`): usable (the code's issue,
+the refresh), listed on the account page, picked by the pass of any client, widened by a consent to any client. -/
+theorem drop_same_reads {s : St} {c : ℕ} (hp : pick s c = []) {x : Grant} (hx : x ∈ s.grants) (c' gid : ℕ) :
+    usable design (unmark s c) x = usable design s x ∧ listed design (unmark s c) x = listed design s x ∧
+    picked (unmark s c) c' x = picked s c' x ∧ wid design (unmark s c) c' gid x = wid design s c' gid x := by
+  cases he : x.ended
+  · have h1 := unmark_lt hp hx he
+    by_cases hc : x.client = c'
+    · subst hc
+      have h3 : x.made ≤ (unmark s c).mark x.client ↔ x.made ≤ s.mark x.client := by rw [← not_lt, ← not_lt, h1]
+      simp [usable, listed, picked, wid, own, design, he, h1, h3]
+    · have hb : (x.client == c') = false := by simp [hc]
+      simp [usable, listed, picked, wid, own, design, he, h1, hb]
+  · simp [usable, listed, picked, wid, own, he]
+
+/-- **drop_same_step**. Under the delete's condition, every transaction writes the same grants and tokens with the mark
+and without it (a raise, a chunk, a code's issue or refresh, a consent, a delete), except a consent to the client stamped
+at or below the deleted mark: refused with it, accepted without it (`drop_admits_lagging_consent`; `above_mark_new`
+holds either way). -/
+theorem drop_same_step {s : St} {c : ℕ} (hp : pick s c = []) (e : Ev)
+    (hτ : ∀ gid τ sc, e = .consent gid c τ sc → s.mark c < τ) :
+    (step design (unmark s c) e).grants = (step design s e).grants ∧
+    (step design (unmark s c) e).toks = (step design s e).toks := by
+  cases e with
+  | mark c' t => exact ⟨rfl, rfl⟩
+  | drop c' t => simp [step]
+  | issue gid =>
+    have hf : s.grants.find? (fun x => x.id == gid && usable design (unmark s c) x) =
+        s.grants.find? (fun x => x.id == gid && usable design s x) :=
+      find?_congr' (fun a ha => by rw [(drop_same_reads hp ha 0 0).1])
+    simp only [step, issueW, unmark_grants, hf]
+    split <;> exact ⟨rfl, rfl⟩
+  | chunk c' ids =>
+    have hh : ∀ x ∈ s.grants, hit (unmark s c) c' ids x = hit s c' ids x := fun x hx => by
+      simp only [hit, (drop_same_reads hp hx c' 0).2.2.1]
+    simp only [step, chunkW, unmark_grants, unmark_toks]
+    have ha : ∀ g, (s.grants.any fun x => hit (unmark s c) c' ids x && x.id == g) =
+        (s.grants.any fun x => hit s c' ids x && x.id == g) := fun g => any_congr' (fun x hx => by rw [hh x hx])
+    refine ⟨List.map_congr_left (fun x hx => by rw [hh x hx]), ?_⟩
+    simp only [ha]
+  | consent gid c' τ sc =>
+    have hw : ∀ x ∈ s.grants, wid design (unmark s c) c' gid x = wid design s c' gid x := fun x hx =>
+      (drop_same_reads hp hx c' gid).2.2.2
+    have hr : decide (τ ≤ (unmark s c).mark c') = decide (τ ≤ s.mark c') := by
+      by_cases hc : c' = c
+      · subst hc
+        have h1 := hτ gid τ sc rfl
+        have h0 : (unmark s c').mark c' = 0 := by simp [unmark, setMark]
+        rw [h0]
+        simp only [decide_eq_decide]
+        constructor <;> intro <;> omega
+      · simp [unmark, setMark, hc]
+    simp only [step, consentW, hr, unmark_grants, unmark_toks, any_congr' hw]
+    split_ifs
+    · exact ⟨rfl, rfl⟩
+    · exact ⟨List.map_congr_left (fun x hx => by rw [hw x hx]), rfl⟩
+    · exact ⟨rfl, rfl⟩
+
+/-- **drop_same_raise**. A raise of the client's mark at an instant not before the deleted mark writes the same mark
+with it and without it. The delete runs only when the mark is before its instant (`dropW`); a raise after it at the
+database's `now()` is not before it while that clock does not go back. -/
+theorem drop_same_raise (s : St) (c t : ℕ) (ht : s.mark c ≤ t) :
+    (markW design (unmark s c) c t).mark c = (markW design s c t).mark c := by
+  have hs : stampMax (unmark s c) c = stampMax s c := rfl
+  simp only [markW, hs, design, ↓reduceIte, setMark]
+  simp only [unmark, setMark, ↓reduceIte]
+  omega
 
 /-! ### Witnesses and controls
 
@@ -667,6 +928,34 @@ pass must end: `pick_steady` fails; the design refuses the consent. -/
 theorem consent_below_mark_grows_pick :
     pick (run { refuseAtMark := false } s0 [.mark 7 5, .consent 3 7 4 [2]]) 7 = [1, 2, 3] ∧
     pick (run design s0 [.mark 7 5, .consent 3 7 4 [2]]) 7 = [1, 2] := by
+  decide
+
+/-- Witness of the delete: refused while grant 2 is live at or below the mark, and at an instant not after the mark;
+run once the pass has ended both grants. The one answer it changes: a consent stamped 4 (a lagging clock, at or below
+the deleted mark 5) then makes grant 3 and its code lives; with the mark it is refused. That consent comes after the
+raise, so `above_mark_new` counts it as new. -/
+theorem drop_admits_lagging_consent :
+    (run design s0 [.mark 7 5, .chunk 7 [1], .drop 7 6]).mark 7 = 5 ∧
+    (run design s0 [.mark 7 5, .chunk 7 [1, 2], .drop 7 5]).mark 7 = 5 ∧
+    (run design s0 [.mark 7 5, .chunk 7 [1, 2], .drop 7 6]).mark 7 = 0 ∧
+    (run design s0 [.mark 7 5, .chunk 7 [1, 2], .drop 7 6, .consent 3 7 4 [2], .issue 3]).toks.map
+      (fun k => (k.sc, k.ended)) = [([1], true), ([1], true), ([2], false)] ∧
+    (run design s0 [.mark 7 5, .chunk 7 [1, 2], .consent 3 7 4 [2], .issue 3]).toks.map (·.ended) = [true, true] := by
+  decide
+
+/-- Control (`dropReads` off: the delete's condition read before a raise that committed between its read and its
+write): the pass of the mark at 5 has ended grants 1 and 2, a consent at 20 made grant 3 with scope 2, and the document
+changes again at 30. The delete erases the new mark and grant 3, consented to the second document, answers a code. The
+design's delete reads grant 3 at or below the mark and is refused; in the other serial order (the delete, then the
+raise) the raise's mark stands. -/
+theorem drop_unread_revives :
+    (run { dropReads := false } s0
+      [.mark 7 5, .chunk 7 [1, 2], .consent 3 7 20 [2], .mark 7 30, .drop 7 40, .issue 3]).toks.map (·.ended) =
+      [true, true, false] ∧
+    (run design s0 [.mark 7 5, .chunk 7 [1, 2], .consent 3 7 20 [2], .mark 7 30, .drop 7 40, .issue 3]).toks.map
+      (·.ended) = [true, true] ∧
+    (run design s0 [.mark 7 5, .chunk 7 [1, 2], .consent 3 7 20 [2], .drop 7 40, .mark 7 30, .issue 3]).toks.map
+      (·.ended) = [true, true] := by
   decide
 
 end Z0laws.ClientMark
