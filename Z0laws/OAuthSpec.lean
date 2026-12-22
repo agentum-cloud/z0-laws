@@ -79,7 +79,8 @@ operator check has the controls `non_operator_uses_operator_route` and `non_oper
 * S8 `disconnect_owner_only`, `revokeOp_operator_only`, `only_owner_or_operator_revokes`,
   `disconnect_ends_introspection`. Controls `stranger_disconnects`, `non_operator_uses_operator_route`. S8b
   `deleteClient_operator_only`, `client_delete_revokes_grants`, `client_delete_no_code` (the delete withdraws the client's grants for good: a
-  restored client finds no consent); S8c `doc_change_revokes_grants`, `doc_change_no_code` (CIMD 27, 6.1). Controls
+  restored client finds no consent); S8c `doc_change_revokes_grants`, `doc_change_no_code` (CIMD 27, 6.1; the state
+  after `ClientMark`'s pass, which covers every state during it). Controls
   `delete_keeps_grant`, `doc_change_keeps_grant` (`deleteKeepsGrants`).
 * S11 `deny_consumes` (S1b's deny): the request is consumed and never answered with a code. Control
   `deny_not_consumed` (`denyKeeps`).
@@ -307,8 +308,11 @@ The world the Go must make true (each a test):
 - [ ] the consent page's deny consumes the request in the transaction that answers `access_denied`, and a consumed
   request never gets a code (`deny_consumes`); the code's issue refuses a grant whose `consent_kind` is below the
   client's ceiling met with the session's kind (`code_within_consent_kind`);
-- [ ] the client delete (soft and hard) and a changed or mismatched metadata document revoke every grant and token
-  of the client in one transaction (`client_delete_revokes_grants`, `doc_change_revokes_grants`); a restore of a
+- [ ] the client delete (soft and hard) revokes every grant and token of the client in one transaction
+  (`client_delete_revokes_grants`); a changed or mismatched metadata document follows `ClientMark` (`Chunks.lean`):
+  the client's mark raised and every token of the client ended in one transaction, then the grants at or below the
+  mark ended by chunks, every reader and the list reading the mark (`ClientMark.marked_needs_new_consent`,
+  `marked_unlisted`); `doc_change_revokes_grants` is the state after that pass; a restore of a
   client row brings none back: `oauth_client` declares `NoRestore` (`clients.go`), so no route, scope or row restores a
   deleted client and `client_delete_final` (no provider row after a delete) is the Go's (closed);
 - [ ] the browser session of `/authorize`, the consent, the registrations, the ceiling change and the disconnect is the
@@ -2998,7 +3002,9 @@ theorem client_delete_revokes_grants {XE : XEnv} {X X' : XSt} (hs : OInv XE.E X.
 /-- Law S8c (CIMD 27 and 6.1, `cimd.go`'s refetch: "the consents were given to another document"): after the
 provider finds a client's metadata document changed, every grant of the client is revoked and stays revoked, no
 family is hung on it again, and its tokens are revoked as by the delete (`delO`); `/authorize` never answers a code on
-such a grant (`doc_change_no_code`): the person consents to the new document. -/
+such a grant (`doc_change_no_code`): the person consents to the new document. The Go withdraws them by `ClientMark`'s
+design, the mark and the tokens in one transaction, then the grants by chunks: this law is the state after the whole
+pass, and `ClientMark.marked_needs_new_consent` covers every state during it. -/
 theorem doc_change_revokes_grants {XE : XEnv} {X X' : XSt} (hs : OInv XE.E X.o) {t : Time} {cid : Nat}
     (h : xstep XE X t (.docChanged cid) = (X', true)) {g : Consent} (hg : g ∈ X.o.grants)
     (hgc : g.client = cid) (ys : List (Time × XEv)) :
