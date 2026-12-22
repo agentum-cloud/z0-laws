@@ -101,7 +101,9 @@ Not modelled: the creates and patches a Hook queues (`Seams.writer_within_scope`
 patch's new edges (`Reference`, per member as a single patch); the answer's body; ids beyond the list; the order of a
 set's writes. Every member is judged on the snapshot (R-1 above); then the set writes every member first, and only
 then each member's event, outbox rows and cascade, so a member's `Match` and a write its Hook queues see every member
-written, not the snapshot (here `rows` and `casc` read the snapshot).
+written, not the snapshot (here `rows` and `casc` read the snapshot). The rules of a cascade child see every member
+written too, and a queued write that names another member is refused 422 `unknown_reference`. So the Go line "the
+rows its handlers select, as the per-record write emits them" holds only for a `Match` that reads no other member.
 -/
 
 namespace Z0laws.SetWrite

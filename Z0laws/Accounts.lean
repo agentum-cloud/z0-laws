@@ -1471,17 +1471,18 @@ Laws. `doors_of_mode` (`closed ↦ ∅`, `invitation ↦ {accept}`, `open ↦ {a
 admin's create or patch wrote; a client with no mode admits none; every stored mode an admin wrote). Witness
 `doors_witness`. Controls `global_switch_bypasses`, `picked_mode_breaks`, `default_mode_breaks`.
 
-The verify of a sign-up (`VSt`, `vstep`). A self sign-up's account is made unverified and records the client it came
-through (`users.signup_client`, `VUser.door`); its verify (the code that proves the address, the sign-up's own or one
+The verify of a sign-up (`VSt`, `vstep`). A sign-up through a client makes its account unverified and records the
+client (`users.signup_client`, `VUser.door`); its verify (the code that proves the address, the sign-up's own or one
 sent again) reads that door and the client's stored mode in its transaction and admits only a mode that admits the
-sign-up now. An account made another way (an invitation, the owner, an admin: `self` false) asks no door. A self
-sign-up whose door is missing (a NULL `signup_client`, as rows made before the column hold) is read as closed.
-`verify_reads_door`: along every run from ANY store of user rows, every self sign-up's row that is verified now was
-verified so in the store, or verified by a step that read its own door and found a client whose mode then admitted the
-sign-up. `missing_door_never_admits`: a self sign-up's row with no door is verified only if the store held it verified.
-Witness `door_verify_witness` (a client patched `closed` between the sign-up and the verify refuses it; an admin-made
-account verifies with no door). Control `null_door_skips` (a missing door read as "made another way": a sign-up
-through a client now closed verifies).
+sign-up now. An account made another way (an admin, the owner, a sign-up with no client while the provider was off)
+has no door and its verify asks none: the rules in force when it was made admitted it. `self_has_door`: from a store
+where a row has a door exactly when a sign-up through a client made it (an empty store: no rows from before the
+column), every reachable store keeps that. `verify_reads_door`: from such a store, every row a sign-up through a client
+made that is verified was so in the store, or was verified by a step that read its own door and found a client whose
+mode then admitted the sign-up. `verify_admits`: the verify admits exactly an unverified row whose door, if any,
+admits now. Witness `door_verify_witness` (a client patched `closed` between the sign-up and the verify refuses it; an
+admin-made account verifies with no door). Control `door_lost_skips` (a store without the door fact: a sign-up
+through a client now closed, its door lost, verifies).
 
 The world the Go must make true:
 * (D1) `oauth_clients.signup` nullable, no default; an API or static create without it: 400 `/signup` `required`; a
@@ -1491,13 +1492,12 @@ The world the Go must make true:
   `invitation` or `open`; NULL or `closed`: the same 404 `no_such_path` and 401 `invalid_invitation` as today.
 * (D4) with the provider, `identity.signup.open` is not declared and `New` refuses `SignupOpen` with an `Issuer`.
 * (D5) only an admin's create or patch writes `signup` (the body or the spec; no code path writes it).
-* (D6) a self sign-up writes the client it came through on its user row (`users.signup_client`) in its transaction,
-  and no other path writes it; a verify of a self sign-up's account (the sign-up's own code or one sent again) reads
-  that column and the client's `signup` in the verify's transaction and admits only `open`; a NULL `signup_client`
-  on a self sign-up's account is refused as `closed` is (401 `invalid_code`, nothing kept). So the verify tells a self
-  sign-up from an account made another way by a fact of the row, never by the column being NULL. Tests: a self
-  sign-up whose `signup_client` is NULL and whose client is closed: its verify is refused; an admin-made unverified
-  account: its verify is admitted; a client patched `closed` between the sign-up and the verify: refused.
+* (D6) every sign-up through a client writes that client on its user row (`users.signup_client`) in its create; the
+  column is immutable and no other path writes it (an admin's or the owner's create, a sign-up with no client: NULL);
+  a verify of an account with a `signup_client` (the sign-up's own code or one sent again) reads the client's
+  `signup` in the verify's transaction and admits only `open`, else 401 `invalid_code` with nothing kept; NULL asks
+  no client. Tests: each sign-up path through a client stores `signup_client`; a client patched `closed` between the
+  sign-up and the verify: refused; an admin-made unverified account: its verify is admitted.
 -/
 
 section Doors
@@ -1706,12 +1706,13 @@ theorem default_mode_breaks :
 
 /-! ### The verify of a sign-up: the door read again -/
 
-/-- A user row as the verify reads it: its id, the client its self sign-up came through (`users.signup_client`;
-`none`: no client recorded), whether a self sign-up made it, whether its address is verified. -/
+/-- A user row as the verify reads it: its id, the client its sign-up came through (`users.signup_client`; `none`:
+none recorded), whether a sign-up through a client made it (`viaClient`: a fact of the model, not a column;
+`self_has_door` makes it the column being set), whether its address is verified. -/
 structure VUser where
   id : Actor
   door : Option ℕ
-  self : Bool
+  viaClient : Bool
   verified : Bool
   deriving DecidableEq, Repr
 
@@ -1723,38 +1724,78 @@ structure VSt where
 inductive VEv
   /-- A step of the doors; a `make` through `signup` also writes the new account's row, unverified, with its door. -/
   | door (e : DEv)
+  /-- An account made another way, unverified, with no door: an admin's or the owner's create, or a sign-up with no
+  client (the provider off), which the rules in force when it was made admitted. -/
+  | create (u : Actor)
   /-- A right code that proves the address of the account `u` (the sign-up's own code or one sent again). -/
   | verify (u : Actor)
   deriving DecidableEq, Repr
 
-structure VCfg where
-  /-- The broken design: a missing door is read as "made another way", so the verify asks no mode. -/
-  nullSkips : Bool := false
-
-/-- The door's answer at a verify: the recorded client's stored mode, read now, admits the sign-up. -/
-def doorAdmits (g : VCfg) (d : DSt) (x : VUser) : Bool :=
+/-- The door's answer at a verify, as the Go reads it: no door, no question; a door, the client's stored mode, read
+now, admits the sign-up. -/
+def doorOk (d : DSt) (x : VUser) : Bool :=
   match x.door with
   | some c => match modeOf d c with
     | some mo => decide (Door.signup ∈ doors mo)
     | none => false
-  | none => g.nullSkips
+  | none => true
 
-/-- One transaction. A verify reads the account's row and, for a self sign-up, its door and the client's mode. -/
-def vstep (g : VCfg) (s : VSt) : VEv → Option VSt
+/-- One transaction. A verify reads the account's row and, when it has a door, the client's mode. -/
+def vstep (s : VSt) : VEv → Option VSt
   | .door e => (dstep {} s.d e).map fun d' => ⟨d', match e with
       | .make u c .signup => s.users ++ [⟨u, some c, true, false⟩]
       | _ => s.users⟩
+  | .create u => some { s with users := s.users ++ [⟨u, none, false, false⟩] }
   | .verify u => match s.users.find? (fun y => decide (y.id = u)) with
-    | some x => if x.verified = false ∧ (x.self = false ∨ doorAdmits g s.d x = true) then
+    | some x => if x.verified = false ∧ doorOk s.d x = true then
         some { s with users := s.users.map (fun y => if y = x then { y with verified := true } else y) }
       else none
     | none => none
 
-/-- The runs from the store `s0`, ANY store (rows made before the door was recorded included). -/
-inductive VReach (g : VCfg) (s0 : VSt) : List (VSt × VEv) → VSt → Prop
-  | nil : VReach g s0 [] s0
-  | step {tr : List (VSt × VEv)} {s s' : VSt} (e : VEv) : VReach g s0 tr s → vstep g s e = some s' →
-      VReach g s0 (tr ++ [(s, e)]) s'
+/-- The runs from the store `s0`. -/
+inductive VReach (s0 : VSt) : List (VSt × VEv) → VSt → Prop
+  | nil : VReach s0 [] s0
+  | step {tr : List (VSt × VEv)} {s s' : VSt} (e : VEv) : VReach s0 tr s → vstep s e = some s' →
+      VReach s0 (tr ++ [(s, e)]) s'
+
+/-- The door fact of a store: a row has a door exactly when a sign-up through a client made it. -/
+def DoorInv (s : VSt) : Prop := ∀ x ∈ s.users, x.viaClient = true ↔ x.door.isSome = true
+
+instance (s : VSt) : Decidable (DoorInv s) := by unfold DoorInv; infer_instance
+
+/-- Rule: "every sign-up through a client writes its door, and no other path writes one": from a store with the door
+fact (an empty one: no rows from before the column), every reachable store has it. -/
+theorem self_has_door {s0 s : VSt} {tr : List (VSt × VEv)} (h0 : DoorInv s0) (hs : VReach s0 tr s) : DoorInv s := by
+  induction hs with
+  | nil => exact h0
+  | @step tr s s' e _ h ih =>
+    intro x hx
+    cases e with
+    | door e =>
+      simp only [vstep, Option.map_eq_some_iff] at h
+      obtain ⟨d', -, rfl⟩ := h
+      split at hx
+      · rcases List.mem_append.1 hx with hx | hx
+        · exact ih x hx
+        · rw [List.mem_singleton.1 hx]; simp
+      · exact ih x hx
+    | create u =>
+      simp only [vstep, Option.some.injEq] at h
+      subst h
+      rcases List.mem_append.1 hx with hx | hx
+      · exact ih x hx
+      · rw [List.mem_singleton.1 hx]; simp
+    | verify u =>
+      simp only [vstep] at h
+      cases hf : s.users.find? (fun y => decide (y.id = u)) with
+      | none => simp [hf] at h
+      | some y =>
+        simp only [hf] at h
+        split_ifs at h
+        cases h
+        obtain ⟨y', hy', rfl⟩ := List.mem_map.1 hx
+        have := ih y' hy'
+        split_ifs <;> simpa using this
 
 /-- A verify of `x` in the trace read `x`'s own door: its state held `x` unverified, and the door named a client
 whose stored mode then admitted the sign-up. -/
@@ -1766,14 +1807,14 @@ theorem readDoor_mono {tr : List (VSt × VEv)} {x : VUser} (q : VSt × VEv) (h :
     ReadDoor (tr ++ [q]) x := by
   obtain ⟨p, hp, h1⟩ := h; exact ⟨p, List.mem_append_left _ hp, h1⟩
 
-/-- Rule: "a verify of a self sign-up asks the mode of the client it came through again, and a missing door is
-closed": along every run from ANY store, every self sign-up's row that is verified was so in the store, or was
-verified by a step that read its own door and found a client whose stored mode then admitted the sign-up. -/
-theorem verify_reads_door {s0 s : VSt} {tr : List (VSt × VEv)} (hs : VReach {} s0 tr s) :
-    ∀ x ∈ s.users, x.self = true → x.verified = true → x ∈ s0.users ∨ ReadDoor tr x := by
+/-- Rule: "a verify of an account a sign-up through a client made asks that client's mode again": along every run
+from a store with the door fact, every such row that is verified was so in the store, or was verified by a step that
+read its own door and found a client whose stored mode then admitted the sign-up. -/
+theorem verify_reads_door {s0 s : VSt} {tr : List (VSt × VEv)} (h0 : DoorInv s0) (hs : VReach s0 tr s) :
+    ∀ x ∈ s.users, x.viaClient = true → x.verified = true → x ∈ s0.users ∨ ReadDoor tr x := by
   induction hs with
   | nil => exact fun x hx _ _ => .inl hx
-  | @step tr s s' e _ h ih =>
+  | @step tr s s' e hr h ih =>
     intro x hx hself hver
     have old : x ∈ s.users → x ∈ s0.users ∨ ReadDoor (tr ++ [(s, e)]) x := fun h' =>
       (ih x h' hself hver).imp id (readDoor_mono _)
@@ -1786,6 +1827,12 @@ theorem verify_reads_door {s0 s : VSt} {tr : List (VSt × VEv)} (hs : VReach {} 
         · exact old hx
         · rw [List.mem_singleton.1 hx] at hver; cases hver
       · exact old hx
+    | create u =>
+      simp only [vstep, Option.some.injEq] at h
+      subst h
+      rcases List.mem_append.1 hx with hx | hx
+      · exact old hx
+      · rw [List.mem_singleton.1 hx] at hver; cases hver
     | verify u =>
       simp only [vstep] at h
       cases hf : s.users.find? (fun y => decide (y.id = u)) with
@@ -1797,7 +1844,7 @@ theorem verify_reads_door {s0 s : VSt} {tr : List (VSt × VEv)} (hs : VReach {} 
         obtain ⟨y', hy', rfl⟩ := List.mem_map.1 hx
         by_cases hyy : y' = y
         · subst hyy
-          simp only [if_true] at hself hver ⊢
+          simp only [ite_true] at hself hver ⊢
           right
           have hid : y'.id = u := by simpa using List.find?_some hf
           have hmem := List.mem_of_find?_eq_some hf
@@ -1805,8 +1852,9 @@ theorem verify_reads_door {s0 s : VSt} {tr : List (VSt × VEv)} (hs : VReach {} 
             cases y'; simp_all
           refine ⟨(s, .verify u), List.mem_append_right _ (List.mem_singleton_self _), by simp [hid], by
             rw [hy0]; exact hmem, ?_⟩
-          have hd : doorAdmits {} s.d y' = true := hc.2.resolve_left (by simp_all)
-          unfold doorAdmits at hd
+          have hsome : y'.door.isSome = true := (self_has_door h0 hr y' hmem).1 (by simpa using hself)
+          have hd : doorOk s.d y' = true := hc.2
+          unfold doorOk at hd
           split at hd
           · rename_i c hc'
             split at hd
@@ -1815,40 +1863,47 @@ theorem verify_reads_door {s0 s : VSt} {tr : List (VSt × VEv)} (hs : VReach {} 
               | none => simp [doors] at hd
               | some m => exact ⟨c, by simp [hc'], m, hmo, by simpa using hd⟩
             · cases hd
-          · cases hd
-        · exact old (by rw [if_neg hyy]; exact hy')
+          · rename_i hc'; simp [hc'] at hsome
+        · exact old (by simpa [hyy] using hy')
 
-/-- Rule (the missing door): "a self sign-up's account whose door is missing is never verified": along every run
-from ANY store, a self sign-up's row with no door is verified only if the store held it verified. -/
-theorem missing_door_never_admits {s0 s : VSt} {tr : List (VSt × VEv)} (hs : VReach {} s0 tr s) :
-    ∀ x ∈ s.users, x.self = true → x.door = none → x.verified = true → x ∈ s0.users := by
-  intro x hx hself hd hver
-  rcases verify_reads_door hs x hx hself hver with h | ⟨_, _, _, _, c, hc, _⟩
-  · exact h
-  · simp [hd] at hc
+/-- Rule: "a verify admits exactly an unverified account whose door, if it has one, admits the sign-up now", both
+halves: the row the verify finds by its id is verified when it is unverified and its door answers yes (no door: an
+account made another way, which asks none), and the verify is refused otherwise. An invited account is made verified
+(the accept proves the address) and never verifies; the model has no invitation row. -/
+theorem verify_admits (s : VSt) (u : Actor) (x : VUser) (hf : s.users.find? (fun y => decide (y.id = u)) = some x) :
+    ((vstep s (.verify u)).isSome = true ↔ x.verified = false ∧ doorOk s.d x = true) ∧
+      ∀ s', vstep s (.verify u) = some s' → { x with verified := true } ∈ s'.users := by
+  refine ⟨?_, fun s' h => ?_⟩
+  · simp only [vstep, hf]
+    split_ifs with hc <;> simp [hc]
+  · simp only [vstep, hf] at h
+    split_ifs at h
+    cases h
+    exact List.mem_map.2 ⟨x, List.mem_of_find?_eq_some hf, by simp⟩
 
-/-- Witness: client 1 `open`, client 2 `closed`; an admin-made account `b` (no door) and a sign-up `n` whose door is
-missing. A sign-up `u` through client 1 records door 1 and verifies; after an admin's patch of client 1 to `closed`
-its verify is refused; `b` verifies with no door; `n` is refused. -/
+/-- Witness: client 1 `open`, client 2 `closed`; an admin-made account `b` (no door), a store with the door fact. A
+sign-up `u` through client 1 records door 1 and verifies; after an admin's patch of client 1 to `closed` its verify is
+refused; `b` verifies with no door; an account `c` made another way verifies with no door. -/
 theorem door_verify_witness :
-    let s0 : VSt := ⟨⟨[(1, some .«open»), (2, some .closed)], []⟩,
-      [⟨['b'], none, false, false⟩, ⟨['n'], none, true, false⟩]⟩
-    let s1 := vstep {} s0 (.door (.make ['u'] 1 .signup))
-    (s1.map (·.users.getLast?)) = some (some ⟨['u'], some 1, true, false⟩) ∧
-      (s1.bind (vstep {} · (.verify ['u']))).isSome ∧
-      ((s1.bind (vstep {} · (.door (.patch 1 .closed)))).bind (vstep {} · (.verify ['u']))) = none ∧
-      (vstep {} s0 (.verify ['b'])).isSome ∧ vstep {} s0 (.verify ['n']) = none := by
+    let s0 : VSt := ⟨⟨[(1, some .«open»), (2, some .closed)], []⟩, [⟨['b'], none, false, false⟩]⟩
+    let s1 := vstep s0 (.door (.make ['u'] 1 .signup))
+    DoorInv s0 ∧ (s1.map (·.users.getLast?)) = some (some ⟨['u'], some 1, true, false⟩) ∧
+      (s1.bind (vstep · (.verify ['u']))).isSome ∧
+      ((s1.bind (vstep · (.door (.patch 1 .closed)))).bind (vstep · (.verify ['u']))) = none ∧
+      (vstep s0 (.verify ['b'])).isSome ∧ ((vstep s0 (.create ['c'])).bind (vstep · (.verify ['c']))).isSome := by
   decide
 
-/-- Control (a missing door read as "made another way"): `n` signed up through client 2 before the door was
-recorded, and client 2 is `closed` now. With the missing door skipped, its verify commits and `n` is verified with
-no door read; z0 refuses it. -/
-theorem null_door_skips :
+/-- Control (a store without the door fact): a row a sign-up through client 2 made, with no door (what a migration
+that adds the column with no backfill leaves), and client 2 `closed` now. Its verify commits with no door read. The
+store hypothesis of `verify_reads_door` is the one that rules it out. -/
+theorem door_lost_skips :
     let s0 : VSt := ⟨⟨[(2, some .closed)], []⟩, [⟨['n'], none, true, false⟩]⟩
     let s1 : VSt := ⟨⟨[(2, some .closed)], []⟩, [⟨['n'], none, true, true⟩]⟩
-    VReach { nullSkips := true } s0 [(s0, .verify ['n'])] s1 ∧ ⟨['n'], none, true, true⟩ ∈ s1.users ∧
-      (⟨['n'], none, true, true⟩ : VUser) ∉ s0.users ∧ vstep {} s0 (.verify ['n']) = none := by
-  refine ⟨.step (tr := []) _ .nil (by decide), by decide, by decide, by decide⟩
+    ¬ DoorInv s0 ∧ VReach s0 [(s0, .verify ['n'])] s1 ∧ ⟨['n'], none, true, true⟩ ∈ s1.users ∧
+      (⟨['n'], none, true, true⟩ : VUser) ∉ s0.users ∧ ¬ ReadDoor [(s0, .verify ['n'])] ⟨['n'], none, true, true⟩ := by
+  refine ⟨by decide, .step (tr := []) _ .nil (by decide), by decide, by decide, ?_⟩
+  rintro ⟨_, _, _, _, c, hc, _⟩
+  cases hc
 
 end Doors
 
