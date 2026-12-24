@@ -6,7 +6,7 @@ import Z0laws.Rounding
 import Z0laws.Closure
 import Z0laws.Reference
 import Z0laws.Policy
-import Z0laws.Prefix
+import Z0laws.Contains
 import Z0laws.Outbox
 import Z0laws.Unique
 import Z0laws.Expand
