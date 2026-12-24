@@ -79,6 +79,7 @@ import Z0laws.ConfirmFact
 import Z0laws.HookSetEdit
 import Z0laws.IdentityWrites
 import Z0laws.Pages
+import Z0laws.PageLogin
 import Z0laws.Writable
 import Z0laws.ScopeCheck
 import Z0laws.OidcScope
