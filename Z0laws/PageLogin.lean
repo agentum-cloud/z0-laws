@@ -73,8 +73,8 @@ What the Go must satisfy.
   the path `/app` and another host (`parsed_path_rule_leaves`), `//@/app` to `/app` and an empty host.
 - [ ] The session verifier reads the cookie's row by `session_live` with the idle limit of the setting (a NULL limit
   reads every browser row as dead), kind `browser` only, and gives the user, kind person, no scope and no check of
-  scopes, the audience of the API, and the claims `token_kind` `browser`, `token_id` (the id of the row, never its
-  digest), `sid`, `auth_time`, `amr` of the row.
+  scopes, the audience of the API, and the claims `token_kind` `session` (the word a table reads for the browser of a
+  person; the row's own kind stays `browser`), `token_id` (the id of the row, never its digest), `sid`, `auth_time`, `amr` of the row.
 - [ ] Every write of `used_at` of a browser row, by the pages of identity too, asks the table of `session` first with the
   row's kind, methods and `auth_time` and no `client_id`, and writes nothing unless the answer is allow. A refused or
   undecided ask ends nothing: identity's own pages go on by their own ask, and the session verifier answers "not signed
