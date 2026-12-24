@@ -47,9 +47,12 @@ Laws.
 - `page_call_was_asked`, `table_cuts_page_session`: a session that opens a page was allowed by the rows of `session`, at
   its own age and methods, less than `gap` before; so from `gap` after a table that refuses it is in force, its cookie is
   no credential, whatever used it meanwhile.
-Controls: `one_slash_rule_leaves`, `return_guard_clauses` (each clause dropped alone leaves the prefix),
-`start_only_return_leaves`, `touch_unasked_outlives` (a touch that asks nothing keeps a refused session alive),
-`end_others_witness` (its last conjunct: the caller's family not kept). Witnesses: `return_witness`, `page_login_witness`.
+- `ask_told_apart`: an ask that allows opens the page; one that refuses and a table that decides nothing are "not signed
+  in"; an ask that fails (the database, a deadline) is 503, never an admission and never "not signed in".
+Controls: `one_slash_rule_leaves`, `parsed_path_rule_leaves` (the path an address parser gives, its host set aside),
+`return_guard_clauses` (each clause dropped alone leaves the prefix), `start_only_return_leaves`, `touch_unasked_outlives` (a touch that asks nothing keeps a refused session alive),
+`failed_ask_let_through_opens`, `end_others_witness` (its last conjunct: the caller's family not kept). Witnesses:
+`return_witness`, `page_login_witness`, `two_tabs_witness`.
 
 Laws that hold it already, not restated. The first redirect: `Pages.no_credential_login`, `login_return_under_prefix`,
 `login_is_public`. No operation is replayed: the 303 is a GET and `Pages.get_never_writes`. The kind and the token kind:
@@ -62,18 +65,25 @@ the table of `session`: `Session.every_issue_asked`; a login that a challenge as
 What the Go must satisfy.
 - [ ] One function says a return address is right, and every 303 to one calls it on the value it sends, the value of the
   last form included (`land`); a value it refuses lands on the prefix, written escaped (`used_return_judged` takes a
-  prefix that passes its own guard: a prefix with a letter beyond ASCII does so only escaped).
-- [ ] It refuses, as text, a byte outside `0x21` to `0x7e` and a backslash, wants a first `/`, parses the address and
-  judges the DECODED path with core's own `under` and `cleanPage`, never a prefix of the text.
+  prefix that passes its own guard: a prefix with a letter beyond ASCII does so only escaped). The 303 sets the header
+  `Location` to the value as it is: `http.Redirect` cleans the text before the `?`, the fragment included.
+- [ ] It refuses a byte outside `0x21` to `0x7e` or a backslash anywhere in the text, the query included, wants a first
+  `/`, cuts the TEXT at its first `?` or `#`, percent-decodes what is before it (`url.PathUnescape`, an error refuses) and
+  judges that with core's own `under` and `cleanPage`. Never the `Path` of a parsed address: `//evil.example/app` parses to
+  the path `/app` and another host (`parsed_path_rule_leaves`), `//@/app` to `/app` and an empty host.
 - [ ] The session verifier reads the cookie's row by `session_live` with the idle limit of the setting (a NULL limit
   reads every browser row as dead), kind `browser` only, and gives the user, kind person, no scope and no check of
-  scopes, the audience of the API, and the claims `token_kind` `browser`, `sid`, `auth_time`, `amr` of the row.
+  scopes, the audience of the API, and the claims `token_kind` `browser`, `token_id` (the id of the row, never its
+  digest), `sid`, `auth_time`, `amr` of the row.
 - [ ] Every write of `used_at` of a browser row, by the pages of identity too, asks the table of `session` first with the
   row's kind, methods and `auth_time` and no `client_id`, and writes nothing unless the answer is allow. A refused or
   undecided ask ends nothing: identity's own pages go on by their own ask, and the session verifier answers "not signed
   in". The verifier admits a row last used less than `gap` ago with no ask, else only after that ask.
+- [ ] A failure of that ask, or of the touch after it, is an error of the verifier that does not wrap `ErrInvalidToken`
+  (503): never an admission, never "not signed in" (`ask_told_apart`). A touch that finds the row dead writes nothing and is
+  "not signed in".
 - [ ] A login made at a page writes `used_at`, `auth_time` as its `now()` and ends the row of the request's cookie in the
-  transaction that inserts the new row; a refused login writes neither.
+  transaction that inserts the new row; a refused login writes neither (the transaction's rollback, no law here).
 - [ ] `end_other_sessions` and `change_password` from a page keep the family of the row of the cookie, and no other.
 - [ ] A user's disable, delete, mark and factor reset end the user's rows in their transaction (as they do).
 
@@ -81,8 +91,10 @@ Not modelled. The forged login: the double submit of the CSRF cookie and the ref
 the browser that posts to the browser the form was given to. A call in flight: a request is admitted at one instant; one
 admitted before a session's end may commit after it, as a bearer's may, and is bounded by the request's deadline alone; a
 credential write reads its login again in its own transaction (`Passkey.cred_write_check`). An ask and the touch it allows
-are two transactions of one request: `gap` is counted from the touch, a moment later. The instants of a run need not be in
-order (`now()` is a transaction's start): `page_call_was_asked` wants only that none is after the request. The clock of the
+are two transactions of one request: `gap` is counted from the touch, a moment later, so a table that commits between the
+two is met one request later than `gap`. A login the table refuses: `pageLogin` is two events, and that both roll back
+together is the transaction's, stated by no law here (`page_login_replaces` takes a login that commits). The instants of a run
+need not be in order (`now()` is a transaction's start): `page_call_was_asked` wants only that none is after the request. The clock of the
 marks (`made`) is `IdentityPredicates`'. The escaping of a return into the query of the login's address and back; the
 query and the fragment, which do not choose the page; the percent encoding a browser adds to a path (the decoding undoes
 it); a scheme equal to the page's own with no slashes, counted as `away`. Two cookies of one digest. The passkey, the
@@ -464,9 +476,13 @@ theorem return_witness :
     (∀ s ∈ ["/app/invoices", "/app/invoices?status=open&q=%2F%2Fx", "/app/", "/app/t%C3%BAi/7#lines"],
       retOk "/app" s.toList = true) ∧
     browse "/app/invoices?status=open".toList = .here "/app/invoices".toList ∧
-    (∀ s ∈ ["", "//evil.example", "/\\evil.example", "\\\\evil.example", "https://evil.example/app/", "javascript:alert(1)",
+    (∀ s ∈ ["", "//evil.example", "//evil.example/app", "//@/app", "//app/app", "/\\evil.example", "\\\\evil.example",
+        "https://evil.example/app/", "javascript:alert(1)",
         "/orders", "/apple", "/app/../orders", "/app/%2e%2E/orders", "/app/.%2e/orders", "/app/x%2f..%2f..%2forders",
-        "/app//evil.example", "/app/\nx", "/app/%zz", "%2fapp/x", " /app"], retOk "/app" s.toList = false) := by
+        "/app//evil.example", "/app/\nx", "/app/%zz", "%2fapp/x", " /app", "/app/x?q=\\", "/app/x?q=ú"],
+      retOk "/app" s.toList = false) ∧
+    browse "javascript:alert(1)".toList = .away ∧ browse "https://evil.example/app".toList = .away ∧
+    browse "/app/%2E%2E/orders".toList = .here "/orders".toList ∧ browse "/app/%2E/x".toList = .here "/app/x".toList := by
   decide
 
 /-- Control: "one slash, not two" as the whole guard: a backslash is a slash to the browser and the login leaves the
@@ -475,6 +491,23 @@ theorem one_slash_rule_leaves :
     let rule : Str → Bool := fun s => s.head? == some '/' && !("//".toList.isPrefixOf s)
     rule "/\\evil.example/app".toList = true ∧ browse "/\\evil.example/app".toList = .away ∧
     rule "/\t/evil.example/app".toList = true ∧ browse "/\t/evil.example/app".toList = .away := by decide
+
+/-- The path an address parser gives: after two slashes, what follows the host. -/
+def parsedPath : Str → Str
+  | '/' :: '/' :: r => r.dropWhile (· != '/')
+  | s => s
+
+/-- Control: the guard with every clause kept (the characters, the first slash, clean, under the prefix), but judging the
+path of the PARSED address in place of the text: another host with a path under the prefix passes, and the browser goes
+there straight after the password. On an address with one slash the two read the same path. -/
+theorem parsed_path_rule_leaves :
+    let rule : Str → Bool := fun s => (s.all fun c => decide (0x21 ≤ c.toNat ∧ c.toNat ≤ 0x7e) && c != '\\') &&
+      s.head? == some '/' && (match dec ((parsedPath s).takeWhile fun c => !stop c) with
+        | some d => under "/app" (String.ofList d) && cleanP d
+        | none => false)
+    (∀ s ∈ ["//evil.example/app", "//evil.example/app/x?y=1", "//@/app"], rule s.toList = true ∧ browse s.toList = .away) ∧
+    rule "//evil.example".toList = false ∧ rule "/app/x?y=1".toList = true ∧ rule "/app/../orders".toList = false := by
+  decide
 
 /-- Controls: each clause of the guard, dropped alone, lets an address leave the prefix, on this very site: the
 characters (a backslash and a tab hide a dot segment from the server's reading), the first slash (`%2f` decodes to one,
@@ -772,7 +805,7 @@ theorem end_others_keeps_caller (g : Cfg) (s : St) (t a : ℕ) {w : World} {k : 
 /-! ### The login that replaces -/
 
 /-- The rows of a page login of user `a`: the session of the request's cookie, family `f0`, ended, and a new browser row
-`i` of the new family `f`, in one transaction at `t`. -/
+`i` of the new family `f`: the two writes of one transaction that commits at `t`, as two events. -/
 def pageLogin (t f0 a f i τ e : ℕ) : List (ℕ × Ev) := [(t, .revoke f0), (t, .login .browser a f i τ e)]
 
 /-- Rule: "a login at a page replaces the session of the request, and gives a login of now": after it and ANY later
@@ -897,6 +930,29 @@ theorem table_cuts_page_session {g : Cfg} {w : World} (users : ℕ → U) (es : 
   · exact hno _ (by omega) hinv.1
   · exact hno _ (by omega) hq
 
+/-- What an ask gives: an answer of the table, or a failure. -/
+inductive AskOut | answer (a : Option Bool) | failed
+deriving DecidableEq
+
+/-- The session verifier after an ask for the principal `p`; `through` is the control that lets a failure through. -/
+def verdict (through : Bool) (p : Principal) : AskOut → Answer × Claim
+  | .answer (some true) => (.accept p, ⟨.person, .browser⟩)
+  | .answer _ => (.refuse, ⟨.person, .browser⟩)
+  | .failed => (if through then .accept p else .fail, ⟨.person, .browser⟩)
+
+/-- Rule: "a refusal of the rows and a table that decides nothing are not signed in: 303 for a page, 401 for a call; an ask
+that could not be made is 503 for both, whatever the request; only an answer that allows opens the page". -/
+theorem ask_told_apart {sc : SConf} {r : Req} {k : Token} (hr : PageReq sc r k) (v : V) {p : Principal}
+    (hp : p.actor ≠ anonymous) (ha : audMatches p.audience (audienceFor sc.c r.path) = true) :
+    let out := fun o => (handleS sc v (fun _ => verdict false p o) r).j
+    (∃ ctx, out (.answer (some true)) = .reached ctx (.page (roOf r)) ∧ ctx.principal = some p) ∧
+    out (.answer (some false)) = noCred r ∧ out (.answer none) = noCred r ∧ out .failed = .stopped 503 none := by
+  have h : ∀ sv : V, (handleS sc v sv r).j = viaCookie sc.c sv r k := by
+    intro sv
+    simp [handleS, handleSWith, hr.priv, hr.under, pageJ, hr.noAuth, cookieJ, hr.cookie, hr.fetch]
+  refine ⟨⟨into (r.path = "/mcp") p ⟨.person, .browser⟩, ?_, rfl⟩, ?_, ?_, ?_⟩ <;>
+    simp [h, viaCookie, verdict, admission, hp, ha]
+
 /-! ### Witnesses and controls -/
 
 /-- User 1 is Lan. The cookie `s1` names row 1 and `s2` row 2; both logins are by password. The rows of `session` allow
@@ -948,6 +1004,21 @@ theorem touch_unasked_outlives :
     ask zc w0 20 5 (arun g0 w0 s0 uses) (call "s1") = .reached lanCtx (.page false) ∧
     (arun g0 w0 s0 uses).toks.map (live 22 5 {}) = [true] ∧
     ask zc w0 22 5 (arun g0 w0 s0 uses) (call "s1") = .stopped 401 none := by decide
+
+/-- Control: a verifier that lets a failed ask through (the failed touch of a session that was read live, logged and
+passed) opens the page as Lan with no answer of the table at all. The hypotheses of `ask_told_apart` hold here. -/
+theorem failed_ask_let_through_opens :
+    (handleS zc v0 (fun _ => verdict true lan .failed) (call "s1")).j = .reached lanCtx (.page false) ∧
+    (handleS zc v0 (fun _ => verdict false lan .failed) (call "s1")).j = .stopped 503 none ∧
+    (handleS zc v0 (fun _ => verdict false lan .failed) (page "s1")).j = .stopped 503 none ∧
+    lan.actor ≠ anonymous ∧ audMatches lan.audience (audienceFor zc.c (call "s1").path) = true := by decide
+
+/-- Witness: two login forms sent with the same old cookie (two tabs) both make a session. The browser keeps the cookie of
+the last answer; the other row stays live, held by nobody, until its idle limit. -/
+theorem two_tabs_witness :
+    let s := arun g0 w0 s0 (lan10 ++ pageLogin 12 7 1 8 2 12 0 ++ pageLogin 13 7 1 9 3 13 0)
+    s.toks.map (live 14 5 (s.users 1)) = [false, true, true] ∧ s.toks.map (live 18 5 (s.users 1)) = [false, false, false] := by
+  decide
 
 /-- Control: ending the other sessions by the user alone (the caller's family not kept) signs the caller out of the page
 they asked it from; kept, the cookie stays the credential it was and the other one ends. -/
