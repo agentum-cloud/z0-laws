@@ -104,6 +104,9 @@ The world the Go must make true (the Go test list):
    patch, replace, restore, Hook writes, batch, import and a module's writes; a backfill runs before the filter is
    served. The law's `fold v` is the fold of the CURRENT stored value: a stale column matches a value no longer stored,
    which `contains_exact` forbids.
+   The law has ONE `fold` for every row; a stored column has the fold of the day it was written. After a change of the
+   fold, or of the Unicode tables behind it, every stored fold is written again before the filter is trusted. Test: a
+   column written by the old fold, a page under the new one, the page after the rewrite.
 7. Escaping, after the fold, in ONE pass: `\` before each `\`, `%` and `_`, with `ESCAPE '\'` stated
    (`like_raw_breaks`). Test: `a%` does not find `ab`, `a_` does not find `ab`; `%`, `_` and `\` alone find exactly the
    values that hold them; `a\` is not an error.
@@ -869,7 +872,7 @@ def foldH (t : Text) : Text := match fold0 t with
   | [] => []
   | c :: r => c.toUpper :: r
 
-/-- Control (`contains_part`, its hypothesis): "any one function on both sides is enough" is true of the first letters
+/-- Control (`contains_part` and `contains_narrows`, their hypothesis): "any one function on both sides is enough" is true of the first letters
 and false of a part: `foldH` keeps every first part of a text, so a search by the first letters finds `Nguyễn Văn An` by
 `nguyen`, as it should; the same fold loses `van an`, a part of that value, because the typed text begins a text
 and the stored one does not. -/
@@ -877,16 +880,17 @@ theorem head_fold_breaks :
     (∀ a b : Text, foldH a <+: foldH (a ++ b)) ∧ ¬ KeepsParts foldH ∧
     foldH "nguyen".toList <+: foldH "Nguyễn Văn An".toList ∧
     fold0 "van an".toList <:+: fold0 "Nguyễn Văn An".toList ∧
+    ids (page isSp foldH keyL mkW s1 .name "nguyen van an".toList none 10) = [0] ∧
     ids (page isSp foldH keyL mkW s1 .name "van an".toList none 10) = [] ∧
     ids (page isSp fold0 keyL mkW s1 .name "van an".toList none 10) = [0] := by
-  refine ⟨fun a b => ?_, fun h => ?_, ?_, ?_, ?_, ?_⟩
+  refine ⟨fun a b => ?_, fun h => ?_, ?_, ?_, ?_, ?_, ?_⟩
   · rcases a with _ | ⟨c, a⟩
     · exact List.nil_prefix
     · exact ⟨fold0 b, by simp [foldH, fold0]⟩
   · exact absurd (h "b".toList "ab".toList ⟨"a".toList, [], by decide⟩) (by decide +kernel)
   all_goals decide +kernel
 
-/-- Control (`contains_padded`, `contains_narrows`): "the typed text is not trimmed" (the page with no character
+/-- Control (`contains_padded`): "the typed text is not trimmed" (the page with no character
 read as white space): `van an` finds record 0, and the space a person types after it loses it; z0 keeps it. -/
 theorem no_trim_breaks :
     ids (page (fun _ => false) fold0 keyL mkW s1 .name "van an".toList none 10) = [0] ∧
