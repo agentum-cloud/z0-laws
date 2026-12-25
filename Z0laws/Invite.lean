@@ -16,8 +16,8 @@ by the user of the invitation's address: none, a new verified user (`CreateIfAbs
 (the user is marked verified, the password set before the proof is deleted, every token and key of the user is revoked:
 Otp's clear, the pre-hijack rule) and the password of the body is stored; live and verified, nothing, the password of
 the body dropped; disabled, refused and nothing written. It answers 204 and
-never a session. Every refusal of a token or an account is the one answer `401`; a password the policy refuses is a `422`
-before any of it is read. The seed flow's `expire` is bookkeeping: `accept` itself refuses at
+never a session. Every refusal of a token or an account is the one answer `401`; a password the policy refuses is a `400`,
+of every account alike. The seed flow's `expire` is bookkeeping: `accept` itself refuses at
 `now >= expires_at`.
 
 Model. The user table, the credentials and the challenges are Otp's store (`Otp.S`, its `User`, `proves`, `revokeAll`,
@@ -69,9 +69,14 @@ Laws.
   run of invitations, with any passwords, a verified user's row stays as it is, so an invitation is no way to reset a
   password. `account_changes_only_with_accept`: whatever changes an account is one step with the accept it logs.
   `second_accept_writes_nothing`: of two accepts of one token the later is the 401 and stores no password.
-  `bad_password_refused_first`: a password the policy refuses is a 422 of the body alone. `invite_answer_independent` now
-  holds with any passwords in the requests. Witnesses `password_witness`, `password_hypotheses_met`. Controls
-  `password_always_resets`, `late_policy_leaks`, `stale_accept_overwrites` (the user read below SERIALIZABLE),
+  The policy has two parts: the body's own (`okPw`: the length, the common ones, the service's name) and the address's
+  (`okFor`: not its local part), and the body does not hold the address. `bad_password_refused_first`: the first is a 400
+  of the body alone, for every token. `address_word_same_for_every_account`: the second is judged on the address of the
+  invitation that a live token found, before any user is read, and is the same 400 whatever the account is, disabled too;
+  what it tells is the invitation's address, to the holder of its token. `accepted_password_passes_policy`: a 204 passed
+  both. `invite_answer_independent` now holds with any passwords in the requests. Witnesses `password_witness`,
+  `password_hypotheses_met`. Controls `password_always_resets`, `late_policy_leaks` (either part judged after the user is
+  read), `body_alone_stores_the_address_word`, `stale_accept_overwrites` (the user read below SERIALIZABLE),
   `split_password_breaks` (accept and password in two transactions).
 
 What the Go and PostgreSQL must do (the Go test list):
@@ -107,10 +112,16 @@ What the Go and PostgreSQL must do (the Go test list):
   `disabled_answer_differs`, and only the holder of the mailbox sees it).
 - [ ] `accept` moves the invitation, nulls `token_hash`, and writes no grant (`accept_no_role`); it answers
   204 and issues no session; without a password in the body a new person sets one by the reset path.
-- [ ] the password: it is checked against the policy (422) from the body alone, before the token, the client or the user is
-  read, and it is hashed after the throttle and before the transaction, once, for every body that has one
-  (`bad_password_refused_first`, `late_policy_leaks`): neither the status nor the time tells a verified address from
-  another. It is stored in the accept's own transaction, after the clear, when the insert made the user or the row read
+- [ ] the password, in this order. (1) The throttle. (2) The body's own part of the policy (`passwordOK` with no address):
+  400 `invalid_record` with the text of the rule, before the client, the token or a user is read
+  (`bad_password_refused_first`). (3) The hash, once, before the transaction, for every body that has a password. (4) In
+  the transaction: the lookup of the invitation (none: 401), then the address's part (`passwordOK` with the address of the
+  INVITATION): the same 400, with nothing written and the token still good, before the user is made or read
+  (`address_word_same_for_every_account`). (5) The user. So no status and no work tells a verified address from an unknown,
+  an unproved or a disabled one (`late_policy_leaks`), and no accept stores what a sign-up refuses
+  (`accepted_password_passes_policy`). Tests: the word of the address with the five stores (no user, unproved, verified,
+  disabled, dead token): 400, 400, 400, 400, 401; then a good password with the same token: 204.
+- [ ] it is stored in the accept's own transaction, after the clear, when the insert made the user or the row read
   there with its lock has no `email_verified_at` (`accept_new_address`, `accept_first_proof`), and never otherwise
   (`verified_account_kept`): a verified account that has no password keeps having none. The answer is 204 in all three
   and says nothing of the password, and no event or log line tells the cases apart to the caller; the page's notice is one
@@ -193,11 +204,13 @@ structure Ik where
   absent : Bool := true
   /-- A control: the create answers 409 for an address that has a user (an enumeration oracle for the inviter). -/
   knownAddr : Bool := false
-  /-- The password policy, a function of the password alone. -/
+  /-- The part of the password policy that the body decides alone (the length, the common ones, the service's own name). -/
   okPw : Otp.Pw → Bool := fun _ => true
+  /-- The part that needs the address (the password is not its local part): the body does not hold it, the invitation does. -/
+  okFor : Otp.Pw → Email → Bool := fun _ _ => true
   /-- A control: the password of an accept is written on an account that was verified before too. -/
   pwAlways : Bool := false
-  /-- A control: the policy is asked only where the password would be written. -/
+  /-- A control: the policy is asked after the user is read, only where the password would be written. -/
   pwLate : Bool := false
 
 inductive Req
@@ -248,9 +261,11 @@ def firstProof (K : Ik) (s : S) (p t : Nat) : Bool :=
   | none => false
   | some i => (Otp.userByEmail s.o i.email).all fun x => !x.verified && decide (x.id ∉ s.dis)
 
-/-- The password of the body is refused by the policy, before the token is looked at. -/
+/-- The password of the body is refused by the policy: by its own part, before the token is looked at; or, once a live
+token has given its invitation, by the part of the address, on the INVITATION's address, before any user is read. -/
 def badPw (K : Ik) (s : S) (p t : Nat) (pw : Option Otp.Pw) : Bool :=
-  pw.any (fun q => !K.okPw q) && (!K.pwLate || firstProof K s p t)
+  pw.any (fun q => !K.okPw q || (s.invs.find? (hit K p t)).any fun i => !K.okFor q i.email) &&
+    (!K.pwLate || firstProof K s p t)
 
 def commit (K : Ik) (s : S) (p t : Nat) (i : Inv) (o : Otp.S) (uid : Tokens.Uuid) : S × Ans :=
   let invs' := upd (fun j => hit K p t j && decide (j.id = i.id))
@@ -322,7 +337,7 @@ def step (K : Ik) (s : S) : Req → S × Ans
   | .send id v => send K s id v
   | .revoke id => move K s id .revoked
   | .expire id => move K s id .expired
-  | .accept p t u pw => if badPw K s p t pw then (s, ⟨422, [], []⟩) else accept K s p t u pw
+  | .accept p t u pw => if badPw K s p t pw then (s, ⟨400, [], []⟩) else accept K s p t u pw
   | .get id =>
     match s.invs.find? (fun j => decide (j.id = id)) with
     | some j => (s, ⟨200, [cut K s j], []⟩)
@@ -590,9 +605,11 @@ theorem log_only_on_204 (K : Ik) (s : S) (r : Req) (h : (step K s r).1.accLog �
 
 /-! ## the guards of accept: the token, the state, the time, the one answer -/
 
-theorem goodPw {K : Ik} {s : S} {p t : Nat} {pw : Option Otp.Pw} (hp : pw.all K.okPw = true) :
-    badPw K s p t pw = false := by
-  cases pw <;> simp_all [badPw]
+/-- With no live token only the body's own part is judged. -/
+theorem goodPw_dead {K : Ik} {s : S} {p t : Nat} {pw : Option Otp.Pw} (hp : pw.all K.okPw = true)
+    (hn : s.invs.find? (hit K p t) = none) : badPw K s p t pw = false := by
+  unfold badPw; rw [hn]; clear hn
+  cases pw <;> simp_all
 
 /-- An accept answered 204 had a password the policy takes, or none: it is `accept`. -/
 theorem step_accept_204 {K : Ik} {s : S} {p t : Nat} {u : Tokens.Uuid} {pw : Option Otp.Pw}
@@ -618,7 +635,8 @@ theorem accept_needs_live_token {K : Ik} (hs : K.stateCheck = true) (ht : K.time
     exact ⟨by tauto, by tauto, by tauto⟩
 
 /-- At or after `expires_at` an accept is refused and writes nothing, whatever the flow did (`expire` run or not: the
-hypothesis does not read the state); the password is one the policy takes (`bad_password_refused_first`). -/
+hypothesis does not read the state); the body's own part of the policy takes the password
+(`bad_password_refused_first`). -/
 theorem late_accept_refused {K : Ik} (hu : K.uniform = true) (ht : K.timeCheck = true) {s : S} {p t : Nat}
     {u : Tokens.Uuid} {pw : Option Otp.Pw} (hp : pw.all K.okPw = true)
     (h : ∀ j ∈ s.invs, j.hash = some (K.H p) → j.exp ≤ t) :
@@ -632,14 +650,15 @@ theorem late_accept_refused {K : Ik} (hu : K.uniform = true) (ht : K.timeCheck =
     have h2 : t < j.exp := by tauto
     have := h j hj h1
     omega
-  simp [step, goodPw hp, accept, hn, badAns, hu]
+  simp [step, goodPw_dead hp hn, accept, hn, badAns, hu]
 
 /-- Every accept that is not answered 204 is the one 401 and writes nothing (an unknown, used, revoked, expired,
-malformed token, a disabled user), for a body whose password the policy takes or that has none. -/
+malformed token, a disabled user), for a body whose password the policy takes or that has none; a refused password is the
+one 400 (`bad_password_refused_first`, `address_word_same_for_every_account`). -/
 theorem accept_refusal_uniform {K : Ik} (hu : K.uniform = true) (s : S) (p t : Nat) (u : Tokens.Uuid)
-    {pw : Option Otp.Pw} (hp : pw.all K.okPw = true) :
+    {pw : Option Otp.Pw} (hp : badPw K s p t pw = false) :
     step K s (.accept p t u pw) = (s, ⟨401, [], []⟩) ∨ (step K s (.accept p t u pw)).2 = ⟨204, [], []⟩ := by
-  simp only [step, goodPw hp, Bool.false_eq_true, ↓reduceIte]
+  simp only [step, hp, Bool.false_eq_true, ↓reduceIte]
   unfold accept
   split
   · left; simp [badAns, hu]
@@ -649,11 +668,31 @@ theorem accept_refusal_uniform {K : Ik} (hu : K.uniform = true) (s : S) (p t : N
       · left; simp [badAns, hu]
       all_goals right; rfl
 
-/-- A password the policy refuses is a 422 of the body alone: the same for every token, address and store, with nothing
-written. -/
+/-- A password that the body's own part of the policy refuses is a 400 of the body alone: the same for every token, address
+and store, with nothing written. -/
 theorem bad_password_refused_first {K : Ik} (hl : K.pwLate = false) (s : S) (p t : Nat) (u : Tokens.Uuid)
-    {q : Otp.Pw} (hq : K.okPw q = false) : step K s (.accept p t u (some q)) = (s, ⟨422, [], []⟩) := by
+    {q : Otp.Pw} (hq : K.okPw q = false) : step K s (.accept p t u (some q)) = (s, ⟨400, [], []⟩) := by
   simp [step, badPw, hl, hq]
+
+/-- A password that is refused for the invitation's address is the same 400 whatever the user table, the disabled users,
+the credentials and the challenges hold (`o`, `d`: any), for whoever holds a live token; nothing is written, so the
+invitation is still pending and the token still good for a better password. -/
+theorem address_word_same_for_every_account {K : Ik} (hl : K.pwLate = false) (s : S) (o : Otp.S) (d : List Tokens.Uuid)
+    {p t : Nat} (u : Tokens.Uuid) {i : Inv} (hh : s.invs.find? (hit K p t) = some i) {q : Otp.Pw}
+    (hq : K.okFor q i.email = false) :
+    step K { s with o := o, dis := d } (.accept p t u (some q)) = ({ s with o := o, dis := d }, ⟨400, [], []⟩) := by
+  simp [step, badPw, hl, hh, hq]
+
+/-- And no accept stores, or takes and drops, a password that the policy of a sign-up refuses for that address: one that is
+answered 204 passes both parts, the second on the address of the invitation it accepted. -/
+theorem accepted_password_passes_policy {K : Ik} (hl : K.pwLate = false) {s : S} {p t : Nat} {u : Tokens.Uuid} {q : Otp.Pw}
+    (h : (step K s (.accept p t u (some q))).2.status = 204) :
+    ∃ i, s.invs.find? (hit K p t) = some i ∧ K.okPw q = true ∧ K.okFor q i.email = true := by
+  obtain ⟨hb, he⟩ := step_accept_204 h
+  rw [he] at h
+  cases hf : s.invs.find? (hit K p t) with
+  | none => simp only [accept, hf, badAns] at h; split_ifs at h <;> simp at h
+  | some i => exact ⟨i, rfl, by simpa [badPw, hl, hf] using hb⟩
 
 /-! ## the user of the accept: verified, no role, one per address, the proof is Otp's -/
 
@@ -746,28 +785,28 @@ theorem accept_creates_verified {K : Ik} (ha : K.absent = true) (hk : K.pwAlways
 /-- A new address: the accept appends one user, verified, with the password of the body (none without one), and changes
 no other row. -/
 theorem accept_new_address {K : Ik} (ha : K.absent = true) {s : S} {p t : Nat} {u : Tokens.Uuid}
-    {pw : Option Otp.Pw} (hp : pw.all K.okPw = true) {i : Inv} (hh : s.invs.find? (hit K p t) = some i)
+    {pw : Option Otp.Pw} (hp : badPw K s p t pw = false) {i : Inv} (hh : s.invs.find? (hit K p t) = some i)
     (hn : Otp.userByEmail s.o i.email = none) :
     (step K s (.accept p t u pw)).1.o.users = s.o.users ++ [⟨u, i.email, true, pwOf s.o pw⟩] := by
-  simp [step, goodPw hp, accept, hh, ha, hn, commit]
+  simp [step, hp, accept, hh, ha, hn, commit]
 
 /-- A known address that nobody had proved: the user's row is verified and holds the password of the body, or none:
 never the one set before the proof (whoever signed the address up). No other row changes. -/
 theorem accept_first_proof {K : Ik} (ha : K.absent = true) {s : S} {p t : Nat} {u : Tokens.Uuid}
-    {pw : Option Otp.Pw} (hp : pw.all K.okPw = true) {i : Inv} (hh : s.invs.find? (hit K p t) = some i)
+    {pw : Option Otp.Pw} (hp : badPw K s p t pw = false) {i : Inv} (hh : s.invs.find? (hit K p t) = some i)
     {x : Otp.User} (hx : Otp.userByEmail s.o i.email = some x) (hv : x.verified = false) (hd : x.id ∉ s.dis) :
     (step K s (.accept p t u pw)).1.o.users = s.o.users.map fun y =>
       if y.id = x.id then { Otp.proves Tokens.Purpose.verify i.email y with pw := pwOf s.o pw } else y := by
-  simp [step, goodPw hp, accept, hh, ha, hx, hv, hd, commit, firstProof_users]
+  simp [step, hp, accept, hh, ha, hx, hv, hd, commit, firstProof_users]
 
 /-- An address verified before: the accept writes nothing of the account, whatever password the body has: no password, no
 key, no token, no challenge. The invitation is accepted all the same, with the same 204. -/
 theorem accept_verified_keeps {K : Ik} (ha : K.absent = true) (hk : K.pwAlways = false) {s : S} {p t : Nat}
-    {u : Tokens.Uuid} {pw : Option Otp.Pw} (hp : pw.all K.okPw = true) {i : Inv}
+    {u : Tokens.Uuid} {pw : Option Otp.Pw} (hp : badPw K s p t pw = false) {i : Inv}
     (hh : s.invs.find? (hit K p t) = some i) {x : Otp.User} (hx : Otp.userByEmail s.o i.email = some x)
     (hv : x.verified = true) (hd : x.id ∉ s.dis) :
     (step K s (.accept p t u pw)).1.o = s.o ∧ (step K s (.accept p t u pw)).2 = ⟨204, [], []⟩ := by
-  simp [step, goodPw hp, accept, hh, ha, hx, hv, hd, hk, commit]
+  simp [step, hp, accept, hh, ha, hx, hv, hd, hk, commit]
 
 /-- One user per address: the accept keeps the addresses of the table distinct (CreateIfAbsent). -/
 theorem accept_emails_unique {K : Ik} (ha : K.absent = true) {s : S} (hu : (s.o.users.map (·.email)).Nodup)
@@ -815,13 +854,13 @@ theorem accept_is_proof_clear (k : Otp.Cfg) (s : Otp.S) (t : Tokens.Time) (u : T
 /-- And its credentials end: after the accept of a known unverified user, no token or key of the user from before
 verifies, after any later token events (Tokens' `reset_revokes_all`). -/
 theorem accept_ends_credentials {K : Ik} (ha : K.absent = true) {s : S} {p t : Nat} {u : Tokens.Uuid}
-    {pw : Option Otp.Pw} (hp : pw.all K.okPw = true) {i : Inv} {x : Otp.User} (hh : s.invs.find? (hit K p t) = some i) (hx : Otp.userByEmail s.o i.email = some x)
+    {pw : Option Otp.Pw} (hp : badPw K s p t pw = false) {i : Inv} {x : Otp.User} (hh : s.invs.find? (hit K p t) = some i) (hx : Otp.userByEmail s.o i.email = some x)
     (hv : x.verified = false) (hd : x.id ∉ s.dis) (hI : Tokens.Inv K.k.c K.k.H s.o.tok) :
     ∀ z ∈ s.o.tok.rows, z.actor = Tokens.userActor x.id → ∀ es tok, z.digest = K.k.H tok → ∀ t' a,
       Tokens.verify K.k.H (Tokens.run K.k.c K.k.H (step K s (.accept p t u pw)).1.o.tok es) t' tok a = none := by
   intro z hz hza es tok hzd t' a
   have : (step K s (.accept p t u pw)).1.o.tok = (Tokens.step K.k.c K.k.H s.o.tok t (.reset x.id)).1 := by
-    simp [step, goodPw hp, accept, hh, ha, hx, hv, hd, commit, proofClear, Otp.setUser, Otp.revokeAll]
+    simp [step, hp, accept, hh, ha, hx, hv, hd, commit, proofClear, Otp.setUser, Otp.revokeAll]
   rw [this]
   exact Tokens.reset_revokes_all hI t x.id hz hza es tok hzd t' a
 
@@ -892,8 +931,8 @@ theorem verified_account_kept {K : Ik} (ha : K.absent = true) (hk : K.pwAlways =
       simpa [newIds, List.append_assoc] using hf
 
 /-- Rule: "accept and password are one transaction": a request that changes anything of an account, its password included,
-is answered 204 and logs the accept of exactly one invitation in the same step; there is no state with the one and not
-the other. -/
+is answered 204 and logs the accept of exactly one invitation in the same step. A step of the model is atomic, so that the
+two are ONE transaction is Go's to do; the control `split_password_breaks` is what two transactions cost. -/
 theorem account_changes_only_with_accept (K : Ik) (s : S) (r : Req) (h : (step K s r).1.o ≠ s.o) :
     ∃ i ∈ s.invs, (step K s r).1.accLog = i.id :: s.accLog ∧ (step K s r).2.status = 204 := by
   cases r with
@@ -950,7 +989,7 @@ theorem second_accept_writes_nothing {K : Ik} (hn : K.nullHash = true) (hu : K.u
       unfold hit at hjh
       simp at hjh
       exact hinv j hj (by tauto)
-    simp only [step, goodPw hp', Bool.false_eq_true, ite_false]
+    simp only [step, goodPw_dead hp' hnone, Bool.false_eq_true, ite_false]
     generalize accept K s p t u pw = r at hnone
     simp [accept, hnone, badAns, hu]
 
@@ -1005,7 +1044,7 @@ theorem step_ag {K : Ik} (hk : K.knownAddr = false) (hl : K.pwLate = false) {s1 
   have hcut : cut K s1 = cut K s2 := funext fun j => by simp only [cut, any_user hu]
   cases r with
   | accept p t u pw =>
-    have hb : badPw K s1 p t pw = badPw K s2 p t pw := by simp [badPw, hl]
+    have hb : badPw K s1 p t pw = badPw K s2 p t pw := by simp [badPw, hl, hi]
     simp only [step, hb]
     split
     · exact ⟨rfl, hi, hm, hd1, hd2, hu⟩
@@ -1293,7 +1332,12 @@ theorem step_tw {K : Ik} (hH : Function.Injective K.H) (hn : K.nullHash = true) 
   | accept p t u pw =>
     cases r2 <;> simp [bareR] at hb
     obtain ⟨rfl, rfl, rfl, rfl⟩ := hb
-    have hb' : badPw K s1 p t pw = badPw K s2 p t pw := by simp [badPw, hl]
+    have hb' : badPw K s1 p t pw = badPw K s2 p t pw := by
+      have hf' : ∀ d ∈ D1 ++ D2, p ≠ d := fun d hd => hf p (by simp [presented]) d hd
+      rcases fa2_find (R := TwI K D1 D2) (f := hit K p t) (g := hit K p t) (fun a b h => hit_tw hH h t hf') hw.inv with
+        ⟨h1, h2⟩ | ⟨a, b, ha, hb, hab⟩
+      · simp [badPw, hl, h1, h2]
+      · simp [badPw, hl, ha, hb, (twI_iff.1 hab).1.2.1]
     simp only [step, hb']
     split
     · exact ⟨rfl, hw⟩
@@ -1453,17 +1497,30 @@ theorem password_always_resets :
     (run { K0 with pwAlways := true } sKV [.accept 7 5 u1 (some ['n'])]).o.users.map (·.pw) = [some (['n'], 0)] ∧
       (run K0 sKV [.accept 7 5 u1 (some ['n'])]).o.users.map (·.pw) = [some (['p'], 0)] := by decide
 
-/-- Passwords of one letter are refused. -/
+/-- Passwords of one letter are refused, and the local part of the address. -/
 def Kp : Ik := { K0 with okPw := fun q => decide (1 < q.length) }
+def Ka : Ik := { K0 with okFor := fun q e => decide (q ≠ e.takeWhile (· ≠ '@')) }
 
-/-- Control of `step_ag` and `bad_password_refused_first` (`pwLate`): a policy that is asked only where the password would
-be written tells a verified address (204) from an unknown one (422), and a live token from a dead one. The design answers
-422 to all. -/
+/-- Control of `step_ag`, `bad_password_refused_first` and `address_word_same_for_every_account` (`pwLate`): a part of the
+policy that is judged after the user is read, only where the password would be written, tells a verified address (204) from
+an unknown one (400), the body's part and the address's alike. The design answers the 400 to every account, and the
+body's part to every token too. -/
 theorem late_policy_leaks :
     let Kl : Ik := { Kp with pwLate := true }
+    let Kw : Ik := { Ka with pwLate := true }
     let r : Req := .accept 7 5 u1 (some ['n'])
+    let w : Req := .accept 7 5 u1 (some ['a'])
     (step Kl sI r).2 ≠ (step Kl sKV r).2 ∧ (step Kl sI r).2 ≠ (step Kl S0 r).2 ∧
-      (step Kp sI r).2 = (step Kp sKV r).2 ∧ (step Kp sI r).2 = (step Kp S0 r).2 := by decide
+      (step Kp sI r).2 = (step Kp sKV r).2 ∧ (step Kp sI r).2 = (step Kp S0 r).2 ∧
+      (step Kw sI w).2 ≠ (step Kw sKV w).2 ∧
+      [sI, sKU, sKV, sDis].map (fun s => (step Ka s w).2.status) = [400, 400, 400, 400] ∧
+      (step Ka S0 w).2.status = 401 := by decide
+
+/-- Control of `accepted_password_passes_policy`: a policy of the body alone lets the accept store the address's own word,
+which a sign-up of that address refuses. After the design's 400 the token still takes a better password. -/
+theorem body_alone_stores_the_address_word :
+    (run K0 sI [.accept 7 5 u1 (some ['a'])]).o.users.map (·.pw.map (·.1)) = [some ['a']] ∧ Ka.okFor ['a'] ea = false ∧
+      (outs Ka sI [.accept 7 5 u1 (some ['a']), .accept 7 6 u1 (some ['n'])]).map (·.status) = [400, 204] := by decide
 
 /-- An accept below SERIALIZABLE: it reads the user at its snapshot `s0` and writes into the later store `s` (the lookup of
 the invitation is judged again on the row it writes). -/
