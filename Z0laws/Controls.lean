@@ -121,8 +121,11 @@ Laws:
     `tells`, asked for the row the 403 names or would name. Untold tests are put as UNKNOWN; a row that is then TRUE or
     FALSE is settled (a row for a flow or for another kind of caller costs nothing). Told: a field of the record that the
     caller's get shows; an input over records they may list with every field it reads; a test of `$request.writers`
-    against their own id or chain; an input whose condition pins its records to their own id. The test of who voted in an
-    input that counts votes is not asked. Withheld by WHICH tests are untold, never by their values;
+    against their own id or chain; an input whose condition pins its records to their own id, where every other
+    test of that condition is told (this one by decision, not by a theorem: the word may tell the caller something recorded
+    about themselves that no read shows them). The other side of a test of who voted must be told like any other, else that
+    input is unknown; except `$request.writers` under a `not`, whose answer is the same whoever they are. Withheld by WHICH
+    tests are untold, never by their values;
   - a list that a caller may see whole may be one whose rows read no field of the records listed (`a count of my own
     memberships is one or more`): it is judged once, as a fact of the caller, not refused for having a condition.
   Not modelled: that the votes can be had (somebody who may vote, enough of them, votes by two people that one input
