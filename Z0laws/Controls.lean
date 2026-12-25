@@ -1,4 +1,5 @@
 import Mathlib.Tactic
+import Z0laws.Cond3
 
 /-!
 # Controls: which write controls a document offers (the probe)
@@ -72,6 +73,34 @@ Laws:
   accepts). The round 1 form `AbsentUnknownAll` (every request and every Input, scope also on `New`) is too strong:
   `tenant_not_absentUnknownAll`, `stateMove_not_absentUnknownAll`.
   For Go: declaring a move whose Input contains its own field is refused (a declaration refusal).
+* What waits for a second person (`Waits`). An application asks for an approval with a deny row that tests
+  `$request.approval_request`, itself or through an input that counts votes. When a request is refused, core asks once
+  more with those TESTS answered as an approved run would answer them (`liftRule`); if it passes, the document (the member
+  `_approvable`) or the 403 says so. `waits_passes_lifted`: what is said to wait passes with those rows taken out;
+  `waits_passes_voted`: and passes with its votes, everything else as now; `no_word_no_votes`: a refused request with no
+  word is refused under every votes; `unanswered_no_word`: a second question that cannot be answered gives no word;
+  `delete_offered_waits_or_never`: the control, the word and neither are the three cases, and the control does not know
+  the word. `holds_is_table`: the table judged here is `Cond3`'s. Witnesses `approval_row_waits`, `author_gets_no_word`,
+  `unknown_now_waits`, `lift_under_not`. Controls: `whole_row_lift_lies`, `whole_row_lift_hides_unknown` (the row taken
+  out whole: a row that also refuses this person, or cannot be judged, on another ground gives a word that no votes make
+  good), `lift_in_probe_offers_refused`, `allow_by_votes_no_word` (a table that grants BY votes in an allow row gets no
+  word). `word_tells_hidden_hold`: the word is one bit more than the refusal said, and it may rest on a field this person
+  is not shown.
+  For Go (each a test):
+  - the second question replaces, in each deny row, every test that reads `$request.approval_request` (in its field, in its
+    value, or in an input whose own condition reads it, through any number of inputs) by FALSE, by TRUE under a `not`; the
+    rest of the row, the allow rows and every other fact stay; never the row dropped;
+  - it is asked of the same request: the same asks (a move that also edits is two), the same old and new record, the same
+    snapshot, transaction, credential and reader memo; it passes only when all of them allow;
+  - it is asked only after a refusal of the rows, for one record (a get, the 403), never for a list; a missing scope, a
+    refusal that a stronger login lifts, an error of a rule or of the database give no word;
+  - no other answer reads it: the control stays out, the code, the row and the status of the 403, the mask, `writable`
+    and the ETag are those of the first question; for whom nothing waits the document and the 403 are byte for byte as
+    before; the write path never asks it;
+  - the word names the operation and the fields and nothing of why, and is not given where it would rest on a test the
+    caller may not be told of, by the rule that names the nearest row (`word_tells_hidden_hold`).
+  Not modelled: the lists of `fields` of allow rows on a real patch; who may vote, and whether anybody can; the request
+  itself (`ApprovalRequest`: it binds the revision, one run, one use); a create's control (no record).
 
 Assumed, not proved (the implementation's tasks): the Go probe's Request is `probeReq`'s (delete and restore: the real
 request); the probe is asked in the View the document is built from, before Secrets are hidden; the memo lives in a
@@ -842,5 +871,363 @@ concludes that every input is refused. -/
 theorem denyAll_move_probe : AbsentUnknown (fun _ _ => (.deny : Answer ℕ ℕ)) Set.univ 5 0 9 [2] ∧
     ¬ Offered (fun _ _ => (.deny : Answer ℕ ℕ)) 0 (fun _ => none) 1 r0 cancel :=
   ⟨(by rintro _ _ _ _ ⟨_, -, _, hp, -⟩; cases hp), fun h => h (Or.inl rfl)⟩
+
+/-! ## What waits for a second person
+
+A refused write that only the approval rows refuse says so. Core asks its question once more, the tests of the deny rows
+that read `$request.approval_request` taken as an approved run would answer them. -/
+
+section Waits
+
+/-- A row's condition: a test that does not read the approval (`fact`), a test that reads `$request.approval_request`,
+itself or through an input that counts votes (`vote`), and Kleene's connectives (`Cond3`'s; `all` and `any` are folds of
+these two). -/
+inductive When (F V : Type)
+  | fact (p : Req F V → Snap F V → Id → Rec F V → Option Bool)
+  | vote (k : ℕ)
+  | and (a b : When F V)
+  | or (a b : When F V)
+  | not (a : When F V)
+
+/-- What the vote tests answer: of a request that cites nothing, of a run whose request has its votes. -/
+abbrev Votes := ℕ → Option Bool
+
+/-- The judge's value of a condition: TRUE, FALSE, or `none`, it cannot be judged. -/
+def When.ev (u : Votes) (q : Req F V) (σ : Snap F V) (i : Id) (r : Rec F V) : When F V → Option Bool
+  | .fact p => p q σ i r
+  | .vote k => u k
+  | .and a b => Z0laws.Cond3.kAnd (a.ev u q σ i r) (b.ev u q σ i r)
+  | .or a b => Z0laws.Cond3.kOr (a.ev u q σ i r) (b.ev u q σ i r)
+  | .not a => (a.ev u q σ i r).map (!·)
+
+/-- The value with every vote test answered as leads to `want`: under a `not`, the other way round. -/
+def When.lift (q : Req F V) (σ : Snap F V) (i : Id) (r : Rec F V) : Bool → When F V → Option Bool
+  | _, .fact p => p q σ i r
+  | want, .vote _ => some want
+  | want, .and a b => Z0laws.Cond3.kAnd (a.lift q σ i r want) (b.lift q σ i r want)
+  | want, .or a b => Z0laws.Cond3.kOr (a.lift q σ i r want) (b.lift q σ i r want)
+  | want, .not a => (a.lift q σ i r (!want)).map (!·)
+
+/-- The condition reads the approval. -/
+def When.reads : When F V → Bool
+  | .fact _ => false
+  | .vote _ => true
+  | .and a b | .or a b => a.reads || b.reads
+  | .not a => a.reads
+
+/-- The votes `u` answer every vote test of the condition as leads to `want`. -/
+def When.Settled (u : Votes) : Bool → When F V → Prop
+  | _, .fact _ => True
+  | want, .vote k => u k = some want
+  | want, .and a b | want, .or a b => a.Settled u want ∧ b.Settled u want
+  | want, .not a => a.Settled u (!want)
+
+/-- A row of a permission table: allow or deny. -/
+structure Row (F V : Type) where
+  allow : Bool
+  when : When F V
+
+/-- The table on the rows' values: an allow row TRUE and every deny row FALSE (`holds_is_table`). -/
+def holds (T : List (Row F V)) (val : Row F V → Option Bool) : Bool :=
+  T.any (fun w => w.allow && val w == some true) && T.all (fun w => w.allow || val w == some false)
+
+/-- `holds` is the judge of `Cond3`'s permission tables: deny wins, a deny row that cannot be judged refuses, an allow row
+that cannot be judged allows nothing, no row is a refusal. -/
+theorem holds_is_table {G R : Type} (T : List (Row F V)) (val : Row F V → Option Bool) (db : Z0laws.Cond3.DB G R)
+    (x : Z0laws.Cond3.Rec G) : holds T val = true ↔
+      Z0laws.Cond3.admits (Z0laws.Cond3.perm [] (T.map fun w => (w.allow, Z0laws.Cond3.ofTri (val w)))) db x := by
+  have ht : ∀ (e : Z0laws.Cond3.Env) (b : Option Bool), Z0laws.Cond3.evC e db x x (Z0laws.Cond3.ofTri b) = b := by
+    intro e b
+    rcases b with _ | _ | _ <;>
+      simp [Z0laws.Cond3.ofTri, Z0laws.Cond3.evC, Z0laws.Cond3.evE, Z0laws.Cond3.evL, Z0laws.Cond3.cmpV,
+        Z0laws.Cond3.allK, Z0laws.Cond3.anyK]
+  rw [Z0laws.Cond3.decide_spec]
+  simp only [holds, Bool.and_eq_true, List.any_eq_true, List.all_eq_true, Bool.or_eq_true, beq_iff_eq, List.mem_map]
+  constructor
+  · rintro ⟨⟨w, hw, ha, hv⟩, hd⟩
+    refine ⟨⟨_, ⟨w, hw, rfl⟩, ha, by rw [ht]; exact hv⟩, ?_⟩
+    rintro _ ⟨d, hdT, rfl⟩ hda
+    rw [ht]
+    exact (hd d hdT).resolve_left (by simp only at hda; simp [hda])
+  · rintro ⟨⟨_, ⟨w, hw, rfl⟩, ha, hv⟩, hd⟩
+    rw [ht] at hv
+    refine ⟨⟨w, hw, ha, hv⟩, fun d hdT => ?_⟩
+    cases hda : d.allow
+    · right; have := hd _ ⟨d, hdT, rfl⟩ hda; rwa [ht] at this
+    · exact Or.inl rfl
+
+/-- A table's rule: the records on which it allows. -/
+def tableRule (T : List (Row F V)) (u : Votes) : Rule F V := fun q σ =>
+  .scope fun i r => holds T (fun w => w.when.ev u q σ i r) = true
+
+/-- The second question: the allow rows as now, the vote tests of the deny rows as an approved run answers them. -/
+def liftRule (T : List (Row F V)) (u : Votes) : Rule F V := fun q σ =>
+  .scope fun i r => holds T (fun w => if w.allow then w.when.ev u q σ i r else w.when.lift q σ i r false) = true
+
+/-- The request `q` on record `i` WAITS for approval: refused now, and the second question passes. It is the member of the
+document when `q` is a control's probe, and the word of a 403 when `q` is the write that was sent. -/
+def Waits (T : List (Row F V)) (u : Votes) (σ : Snap F V) (i : Id) (q : Req F V) : Prop :=
+  ¬ accepts (tableRule T u q σ) i q ∧ accepts (liftRule T u q σ) i q
+
+/-- The deny rows that read the approval, taken out of the table. -/
+def without (T : List (Row F V)) : List (Row F V) := T.filter fun w => w.allow || !w.when.reads
+
+theorem accepts_scope {p : Id → Rec F V → Prop} {i : Id} {q : Req F V} :
+    accepts (.scope p) i q ↔ (∀ o, q.old = some o → p i o) ∧ ∀ n, q.new = some n → p i n := by
+  constructor
+  · rintro ⟨_, h, h1⟩; cases h; exact h1
+  · exact fun h => ⟨p, rfl, h⟩
+
+theorem accepts_mono {p p' : Id → Rec F V → Prop} {i : Id} {q : Req F V} (h : ∀ r, p i r → p' i r)
+    (ha : accepts (.scope p) i q) : accepts (.scope p') i q := by
+  rw [accepts_scope] at *
+  exact ⟨fun o ho => h o (ha.1 o ho), fun n hn => h n (ha.2 n hn)⟩
+
+theorem holds_spec {T : List (Row F V)} {val : Row F V → Option Bool} : holds T val = true ↔
+    (∃ w ∈ T, w.allow = true ∧ val w = some true) ∧ ∀ w ∈ T, w.allow = false → val w = some false := by
+  simp only [holds, Bool.and_eq_true, List.any_eq_true, List.all_eq_true, Bool.or_eq_true, beq_iff_eq]
+  refine and_congr Iff.rfl (forall₂_congr fun w _ => ?_)
+  cases w.allow <;> simp
+
+theorem lift_of_not_reads (u : Votes) (q : Req F V) (σ : Snap F V) (i : Id) (r : Rec F V) :
+    ∀ (w : When F V) (want : Bool), w.reads = false → w.lift q σ i r want = w.ev u q σ i r
+  | .fact _, _, _ => rfl
+  | .vote _, _, h => by simp [When.reads] at h
+  | .and a b, want, h => by
+    simp only [When.reads, Bool.or_eq_false_iff] at h
+    simp [When.lift, When.ev, lift_of_not_reads u q σ i r a want h.1, lift_of_not_reads u q σ i r b want h.2]
+  | .or a b, want, h => by
+    simp only [When.reads, Bool.or_eq_false_iff] at h
+    simp [When.lift, When.ev, lift_of_not_reads u q σ i r a want h.1, lift_of_not_reads u q σ i r b want h.2]
+  | .not a, want, h => by
+    simp only [When.reads] at h
+    simp [When.lift, When.ev, lift_of_not_reads u q σ i r a (!want) h]
+
+theorem ev_of_settled {u : Votes} (q : Req F V) (σ : Snap F V) (i : Id) (r : Rec F V) :
+    ∀ (w : When F V) (want : Bool), w.Settled u want → w.ev u q σ i r = w.lift q σ i r want
+  | .fact _, _, _ => rfl
+  | .vote _, _, h => h
+  | .and a b, want, h => by
+    simp [When.lift, When.ev, ev_of_settled q σ i r a want h.1, ev_of_settled q σ i r b want h.2]
+  | .or a b, want, h => by
+    simp [When.lift, When.ev, ev_of_settled q σ i r a want h.1, ev_of_settled q σ i r b want h.2]
+  | .not a, want, h => by simp [When.lift, When.ev, ev_of_settled q σ i r a (!want) h]
+
+/-- No votes do better than the lift: what some votes bring to `want`, the lift brings there. -/
+theorem lift_best (u : Votes) (q : Req F V) (σ : Snap F V) (i : Id) (r : Rec F V) :
+    ∀ (w : When F V) (want : Bool), w.ev u q σ i r = some want → w.lift q σ i r want = some want
+  | .fact _, _, h => h
+  | .vote _, _, _ => rfl
+  | .not a, want, h => by
+    simp only [When.ev, Option.map_eq_some_iff] at h
+    obtain ⟨b, hb, rfl⟩ := h
+    simp [When.lift, lift_best u q σ i r a b hb]
+  | .and a b, want, h => by
+    have ha := lift_best u q σ i r a want
+    have hb := lift_best u q σ i r b want
+    simp only [When.ev] at h
+    simp only [When.lift]
+    revert h ha hb
+    generalize a.ev u q σ i r = x, b.ev u q σ i r = y, a.lift q σ i r want = x', b.lift q σ i r want = y'
+    revert x y x' y' want
+    decide
+  | .or a b, want, h => by
+    have ha := lift_best u q σ i r a want
+    have hb := lift_best u q σ i r b want
+    simp only [When.ev] at h
+    simp only [When.lift]
+    revert h ha hb
+    generalize a.ev u q σ i r = x, b.ev u q σ i r = y, a.lift q σ i r want = x', b.lift q σ i r want = y'
+    revert x y x' y' want
+    decide
+
+/-- Rule: "what is said to wait passes once the deny rows that read `$request.approval_request` are lifted". -/
+theorem waits_passes_lifted {T : List (Row F V)} {u : Votes} {σ : Snap F V} {i : Id} {q : Req F V}
+    (h : Waits T u σ i q) : accepts (tableRule (without T) u q σ) i q := by
+  refine accepts_mono (fun r hr => ?_) h.2
+  simp only [holds_spec, without, List.mem_filter] at hr ⊢
+  obtain ⟨⟨w, hw, ha, hv⟩, hd⟩ := hr
+  refine ⟨⟨w, ⟨hw, by simp [ha]⟩, ha, by simpa [ha] using hv⟩, fun d hdT hda => ?_⟩
+  have hnr : d.when.reads = false := by simpa [hda] using hdT.2
+  have := hd d hdT.1 hda
+  simpa [hda, lift_of_not_reads u q σ i r d.when false hnr] using this
+
+/-- Rule: "what is said to wait passes with its votes": under any votes that settle the vote tests of the deny rows and
+leave those of the allow rows as they are, with everything else as it is now, the judge allows the request. -/
+theorem waits_passes_voted {T : List (Row F V)} {u u' : Votes} {σ : Snap F V} {i : Id} {q : Req F V}
+    (h : Waits T u σ i q) (hd : ∀ w ∈ T, w.allow = false → w.when.Settled u' false)
+    (ha : ∀ w ∈ T, w.allow = true → ∀ r, w.when.ev u' q σ i r = w.when.ev u q σ i r) :
+    accepts (tableRule T u' q σ) i q := by
+  refine accepts_mono (fun r hr => ?_) h.2
+  rw [holds_spec] at hr ⊢
+  obtain ⟨⟨w, hw, hwa, hv⟩, hdn⟩ := hr
+  refine ⟨⟨w, hw, hwa, by rw [ha w hw hwa]; simpa [hwa] using hv⟩, fun d hdT hda => ?_⟩
+  rw [ev_of_settled q σ i r d.when false (hd d hdT hda)]
+  simpa [hda] using hdn d hdT hda
+
+/-- Rule: "a row that refuses this person anyway gives no word", and no word is left out: where no allow row reads the
+approval, a request that is refused with no word is refused under EVERY votes. -/
+theorem no_word_no_votes {T : List (Row F V)} {u : Votes} {σ : Snap F V} {i : Id} {q : Req F V}
+    (ha : ∀ w ∈ T, w.allow = true → w.when.reads = false) (hr : ¬ accepts (tableRule T u q σ) i q)
+    (hw : ¬ Waits T u σ i q) (u' : Votes) : ¬ accepts (tableRule T u' q σ) i q := by
+  intro hacc
+  refine hw ⟨hr, accepts_mono (fun r h => ?_) hacc⟩
+  rw [holds_spec] at h ⊢
+  obtain ⟨⟨w, hwT, hwa, hv⟩, hd⟩ := h
+  refine ⟨⟨w, hwT, hwa, ?_⟩, fun d hdT hda => ?_⟩
+  · simp only [hwa, ite_true]
+    rw [← lift_of_not_reads u q σ i r w.when true (ha w hwT hwa), lift_of_not_reads u' q σ i r w.when true (ha w hwT hwa)]
+    exact hv
+  · simp only [hda, Bool.false_eq_true, ite_false]
+    exact lift_best u' q σ i r d.when false (hd d hdT hda)
+
+/-- Rule: "a question that cannot be answered gives no word": a deny row that stays unknown (or true) on the stored record
+with the vote tests lifted, and no allow row true on it, each leave the word out. -/
+theorem unanswered_no_word {T : List (Row F V)} {u : Votes} {σ : Snap F V} {i : Id} {q : Req F V} {r : Rec F V}
+    (hr : q.old = some r)
+    (h : (∃ d ∈ T, d.allow = false ∧ d.when.lift q σ i r false ≠ some false) ∨
+      ∀ w ∈ T, w.allow = true → w.when.ev u q σ i r ≠ some true) : ¬ Waits T u σ i q := by
+  rintro ⟨-, hl⟩
+  have := (accepts_scope.1 hl).1 r hr
+  rw [holds_spec] at this
+  obtain ⟨⟨w, hw, hwa, hv⟩, hd⟩ := this
+  rcases h with ⟨d, hdT, hda, hne⟩ | h
+  · exact hne (by simpa [hda] using hd d hdT hda)
+  · exact h w hw hwa (by simpa [hwa] using hv)
+
+/-- Rule: "no other answer changes, and the word grants nothing", for the delete, whose probe is the write itself: exactly
+one of three. The control is there and the delete is accepted now; or it waits: no control, and the delete sent as it is,
+without votes, is refused; or neither, and no votes would let it pass. Whether the control is there is `Offered`, which
+does not know the word (`absent_exact_delete`). -/
+theorem delete_offered_waits_or_never [DecidableEq F] {T : List (Row F V)} {u : Votes} {σ : Snap F V} {i : Id} {a : Actor}
+    {r : Rec F V} (ha : ∀ w ∈ T, w.allow = true → w.when.reads = false) :
+    (Offered (tableRule T u) a σ i r .delete ↔ accepts (tableRule T u (delReq a r) σ) i (delReq a r)) ∧
+    (Waits T u σ i (delReq a r) → ¬ Offered (tableRule T u) a σ i r .delete) ∧
+    (¬ Offered (tableRule T u) a σ i r .delete → ¬ Waits T u σ i (delReq a r) →
+      ∀ u', ¬ accepts (tableRule T u' (delReq a r) σ) i (delReq a r)) := by
+  have hoff : Offered (tableRule T u) a σ i r .delete ↔ accepts (tableRule T u (delReq a r) σ) i (delReq a r) := by
+    have := absent_exact_delete (tableRule T u) a σ i r
+    simp only [tableRule, ne_eq, reduceCtorEq, not_false_eq_true, and_true] at this
+    exact not_iff_not.1 this
+  exact ⟨hoff, fun hw h => hw.1 (hoff.1 h), fun h hw => no_word_no_votes ha (fun hc => h (hoff.2 hc)) hw⟩
+
+end Waits
+
+/-! ### Witnesses and controls: status (0), hold (8, hidden from the reader), author (6) -/
+
+def yes : When ℕ ℕ := .fact fun _ _ _ _ => some true
+/-- The author of the record is the actor; NULL when the record has none. -/
+def author : When ℕ ℕ := .fact fun q _ _ r => (r 6).map fun x => x == q.actor
+def held : When ℕ ℕ := .fact fun _ _ _ r => (r 8).map fun x => x == 1
+/-- "no request is cited, or it has less than one vote". -/
+def lacksVotes : When ℕ ℕ := .or (.vote 0) (.vote 1)
+/-- A request that cites nothing; a run whose request has its votes. -/
+def uncited : Votes := fun _ => some true
+def voted : Votes := fun _ => some false
+def everyone : Row ℕ ℕ := ⟨true, yes⟩
+def needsApproval : Row ℕ ℕ := ⟨false, lacksVotes⟩
+def σ0 : Snap ℕ ℕ := fun _ => none
+/-- A record written by actor 1, not held. -/
+def rw1 : Rec ℕ ℕ := fun g => if g = 6 then some 1 else if g = 8 then some 0 else none
+def rHeld : Rec ℕ ℕ := Function.update rw1 8 (some 1)
+def rNoHold : Rec ℕ ℕ := Function.update rw1 8 none
+
+instance (p : Id → Rec F V → Prop) [∀ i r, Decidable (p i r)] (i : Id) (a : Actor) (r : Rec F V) :
+    Decidable (accepts (.scope p) i (delReq a r)) :=
+  decidable_of_iff (p i r) (by rw [accepts_scope]; simp [delReq])
+
+instance (T : List (Row F V)) (u : Votes) (σ : Snap F V) (i : Id) (a : Actor) (r : Rec F V) :
+    Decidable (accepts (tableRule T u (delReq a r) σ) i (delReq a r)) := by unfold tableRule; infer_instance
+
+instance (T : List (Row F V)) (u : Votes) (σ : Snap F V) (i : Id) (a : Actor) (r : Rec F V) :
+    Decidable (accepts (liftRule T u (delReq a r) σ) i (delReq a r)) := by unfold liftRule; infer_instance
+
+instance (T : List (Row F V)) (u : Votes) (σ : Snap F V) (i : Id) (a : Actor) (r : Rec F V) :
+    Decidable (Waits T u σ i (delReq a r)) := by unfold Waits; infer_instance
+
+/-- Witness: with the approval row alone the delete waits: refused now, accepted with its votes, and refused again without
+them. The votes `voted` settle the row. -/
+theorem approval_row_waits :
+    let T := [everyone, needsApproval]
+    Waits T uncited σ0 1 (delReq 2 rw1) ∧ accepts (tableRule T voted (delReq 2 rw1) σ0) 1 (delReq 2 rw1) ∧
+      ¬ accepts (tableRule T uncited (delReq 2 rw1) σ0) 1 (delReq 2 rw1) ∧ needsApproval.when.Settled voted false := by
+  refine ⟨by decide, by decide, by decide, ?_⟩
+  simp [needsApproval, lacksVotes, When.Settled, voted]
+
+/-- Witness (four eyes): a second deny row refuses the author whatever the votes, so the author gets no word; another
+person gets it. -/
+theorem author_gets_no_word :
+    let T := [everyone, needsApproval, ⟨false, author⟩]
+    ¬ Waits T uncited σ0 1 (delReq 1 rw1) ∧ Waits T uncited σ0 1 (delReq 2 rw1) := by decide
+
+/-- Control (the row lifted whole): one row, "refused without votes, or to the author". Taken out of the table it leaves
+the author a request that passes, so the author would be told to ask for an approval that no votes make good. The lift of
+the vote tests alone keeps the author's half: no word. -/
+theorem whole_row_lift_lies :
+    let T : List (Row ℕ ℕ) := [everyone, ⟨false, .or lacksVotes author⟩]
+    accepts (tableRule (without T) uncited (delReq 1 rw1) σ0) 1 (delReq 1 rw1) ∧
+      (∀ u', ¬ accepts (tableRule T u' (delReq 1 rw1) σ0) 1 (delReq 1 rw1)) ∧
+      ¬ Waits T uncited σ0 1 (delReq 1 rw1) ∧ Waits T uncited σ0 1 (delReq 2 rw1) := by
+  refine ⟨by decide, fun u' h => ?_, by decide, by decide⟩
+  have := (accepts_scope.1 h).1 rw1 rfl
+  rw [holds_spec] at this
+  have := this.2 ⟨false, .or lacksVotes author⟩ (by simp) rfl
+  have ht : author.ev u' (delReq 1 rw1) σ0 1 rw1 = some true := rfl
+  rw [When.ev, ht] at this
+  revert this
+  generalize lacksVotes.ev u' (delReq 1 rw1) σ0 1 rw1 = x
+  revert x; decide
+
+/-- The same for a half that cannot be judged: the whole row taken out passes, the row with its votes stays unknown and
+refuses, and there is no word. -/
+theorem whole_row_lift_hides_unknown :
+    let T : List (Row ℕ ℕ) := [everyone, ⟨false, .or lacksVotes held⟩]
+    accepts (tableRule (without T) uncited (delReq 2 rNoHold) σ0) 1 (delReq 2 rNoHold) ∧
+      ¬ accepts (tableRule T voted (delReq 2 rNoHold) σ0) 1 (delReq 2 rNoHold) ∧
+      ¬ Waits T uncited σ0 1 (delReq 2 rNoHold) := by decide
+
+/-- Three-valued: "held, and no votes" on a record whose hold is NULL cannot be judged now, and is FALSE with votes, for
+any hold: it waits. The same hold in a row of its own stays unknown: no word. -/
+theorem unknown_now_waits :
+    Waits [everyone, ⟨false, .and held lacksVotes⟩] uncited σ0 1 (delReq 2 rNoHold) ∧
+      accepts (tableRule [everyone, ⟨false, .and held lacksVotes⟩] voted (delReq 2 rNoHold) σ0) 1 (delReq 2 rNoHold) ∧
+      ¬ Waits [everyone, needsApproval, ⟨false, held⟩] uncited σ0 1 (delReq 2 rNoHold) := by decide
+
+/-- The lift follows a `not`: "refused unless it has a vote" waits; with the vote test taken as FALSE wherever it stands it
+would not, and the votes let it pass. -/
+theorem lift_under_not :
+    let w : When ℕ ℕ := .not (.vote 2)
+    let u : Votes := fun _ => some false
+    Waits [everyone, ⟨false, w⟩] u σ0 1 (delReq 2 rw1) ∧ w.ev u (delReq 2 rw1) σ0 1 rw1 = some true ∧
+      accepts (tableRule [everyone, ⟨false, w⟩] (fun _ => some true) (delReq 2 rw1) σ0) 1 (delReq 2 rw1) := by decide
+
+/-- Control (the lift inside the probe itself): a document drawn from the second question offers a delete that is
+refused, which breaks `absent_exact_delete`; the word is a member of its own. -/
+theorem lift_in_probe_offers_refused :
+    let T := [everyone, needsApproval]
+    Offered (liftRule T uncited) 2 σ0 1 rw1 .delete ∧
+      ¬ accepts (tableRule T uncited (delReq 2 rw1) σ0) 1 (delReq 2 rw1) := by
+  refine ⟨fun h => ?_, by decide⟩
+  rcases h with h | ⟨p, hp, hn⟩
+  · simp [liftRule] at h
+  · simp only [liftRule, Answer.scope.injEq] at hp
+    subst hp
+    exact hn (by decide)
+
+/-- The hypothesis of `no_word_no_votes`: a table that grants BY votes (an allow row that counts them) refuses with no
+word, and votes let it pass. Approval is asked for by a deny row. -/
+theorem allow_by_votes_no_word :
+    let T : List (Row ℕ ℕ) := [⟨true, .not lacksVotes⟩]
+    ¬ accepts (tableRule T uncited (delReq 2 rw1) σ0) 1 (delReq 2 rw1) ∧ ¬ Waits T uncited σ0 1 (delReq 2 rw1) ∧
+      accepts (tableRule T voted (delReq 2 rw1) σ0) 1 (delReq 2 rw1) := by decide
+
+/-- What the word tells: two records that differ in the hold alone, a field this person is not shown. Both deletes were
+refused by the same first row and answered alike; the word is given for the one and not for the other. -/
+theorem word_tells_hidden_hold :
+    let T := [everyone, needsApproval, ⟨false, held⟩]
+    needsApproval.when.ev uncited (delReq 2 rw1) σ0 1 rw1 = some true ∧
+      needsApproval.when.ev uncited (delReq 2 rHeld) σ0 1 rHeld = some true ∧ (∀ g ≠ 8, rw1 g = rHeld g) ∧
+      Waits T uncited σ0 1 (delReq 2 rw1) ∧ ¬ Waits T uncited σ0 1 (delReq 2 rHeld) := by
+  refine ⟨by decide, by decide, fun g hg => by simp [rHeld, Function.update, hg], by decide, by decide⟩
 
 end Z0Laws.Controls

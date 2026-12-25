@@ -35,7 +35,9 @@ Two amendments.
   accepted only if the flow's account made it at or after the row's `sent_at` under the step's key, its outputs
   re-read; for a call z0 cannot read back (`outside`, and a create on a target that records neither the key nor the
   request id) landed carries no outputs and is refused when a later step or the undo
-  reads one. `OEng` turns off one check each; `storedTrust` is the rule before (the claim
+  reads one. A landed claim may leave the outputs out: on a known record z0 reads them all the same (`absent`), and on a
+  create that records the key it is refused, since the claim has to name the record.
+  `OEng` turns off one check each; `storedTrust` is the rule before (the claim
   stored). The try machine's `o` stands for z0's read; `stored` shows that read is the bound record's. The two layers
   are not joined: `truthful` still compares the whole claim (see below).
 
@@ -74,6 +76,12 @@ Laws.
   its outputs re-read); `each_output_check_bites` (one check off each: `idEq`, `reread`, `maker`, `after`, `keyEq`,
   `noOuts`, `unread`); `unkeyed_create_chooses` (`unkeyed` off: on a target that records no key the settler chooses
   between two records of the flow's own account; Go-must 11).
+* The claim with no outputs. `absent_is_the_right_claim`: on a known record it is answered as the claim that names that
+  record; `absent_refused_unreadable`: where z0 cannot read the output back it stays refused; `given_as_before`: a claim
+  with outputs, and any claim on a step that names no record, is answered as before. `settle_outputs_observed` and
+  `settle_outputs_not_steered` hold of it. Witness and controls `absent_claim_reads_the_record` (the rule before refused
+  it; taken as "no outputs", a later step reads what nobody observed). `naming_catches_the_wrong_record`: what a claim
+  with outputs still catches, a person who looked at another record.
 Witnesses of the first five: `settle_landed_continues` (the answer lost past the window; settled landed: done, one effect, no send
 after), `settle_not_landed_retries_once` (the request lost; settled not landed; try 2 sent and applied: one effect;
 the lost request cannot land), `two_settles_one_wins` (a second, FALSE claim refused; `truthful` holds). Controls,
@@ -142,10 +150,14 @@ The world the Go must make true (each a test; 7 and 8 are `Schedule`'s).
    stores them as given; rev1832-exp1). In the settle's transaction, read as the flow's account (judged by the rows, as
    any step's read), and `until`/`expect` judged on the outputs so computed (`settle_outputs_observed`,
    `settle_outputs_not_steered`, `ann_probe`, `each_output_check_bites`):
-   (a) a call whose request names its target id: the claim's output at `#/id` must equal that id, else 422
-       `bad_claim` (`idEq`); every output is computed from z0's read of that record, as the step's answer would be,
+   (a) a call whose request names its target id: a claim with `outputs` left out is taken as it is, and one that gives
+       them must have at `#/id` that id, else 422 `bad_claim` (`idEq`); left out is the member absent (or null), never an
+       empty object, which is a claim that lacks the outputs the step declares, 422 as before; every output is
+       computed from z0's read of that record, as the step's answer would be,
        none from the claim (`reread`); a record the flow's account cannot read is 422; an operation whose answer is
-       not the record at `id` (`evaluate`, flow_driver.go:902-907, and any such operation) is (c);
+       not the record at `id` (`evaluate`, flow_driver.go:902-907, and any such operation) is (c); with the outputs left
+       out nothing says which record the person looked at, so the page that asks names it first
+       (`naming_catches_the_wrong_record`);
    (b) a create: the claim names the record the call made; z0 reads it and takes it only if the flow's account made it
        (`maker`), at or after the row's `sent_at` by the database's clock (`after`), and under the step's key
        `run:node:try`, or with the step's request id (`keyEq`); the outputs are computed from that read; otherwise
@@ -813,8 +825,20 @@ structure OEng where
   unkeyed : Bool := true
   noOuts : Bool := true
   unread : Bool := true
+  /-- A landed claim with no outputs on a known record is taken, its outputs read from that record; off: refused, the rule
+  before. -/
+  absent : Bool := true
+  /-- A control: such a claim is taken and stores no outputs. -/
+  absentBlank : Bool := false
 
 def oz : OEng := {}
+
+@[simp] theorem oz_unread : oz.unread = true := rfl
+@[simp] theorem oz_idEq : oz.idEq = true := rfl
+@[simp] theorem oz_reread : oz.reread = true := rfl
+@[simp] theorem oz_noOuts : oz.noOuts = true := rfl
+@[simp] theorem oz_absent : oz.absent = true := rfl
+@[simp] theorem oz_absentBlank : oz.absentBlank = false := rfl
 
 def keyOK (st : Stp) (r : Rc) : Bool := r.key == some st.key
 
@@ -833,7 +857,12 @@ def blindT (g : OEng) (st : Stp) : Bool :=
 outputs claimed (`none`: no outputs). -/
 def stored (g : OEng) (fa : Nat) (v : View) (st : Stp) : Option Out → Option (Option Out)
   | none =>
-    if blindT g st then (if g.unread && st.read then none else some none) else none
+    if blindT g st then (if g.unread && st.read then none else some none)
+    else
+      match st.tgt with
+      | .known b =>
+        if g.absentBlank then some none else if g.absent then (look v b).map fun r => some r.out else none
+      | _ => none
   | some o =>
     if blindT g st then (if g.noOuts then none else if g.unread && st.read then none else some (some o))
     else
@@ -883,7 +912,7 @@ theorem blind_step_no_outputs (fa : Nat) (v : View) (st : Stp) (c out : Option O
     cases hr : st.read
     · simp only [stored, hbt, hr, Bool.and_false, Bool.false_eq_true, ↓reduceIte, Option.some.injEq] at h
       exact ⟨h.symm, rfl⟩
-    · simp [stored, hbt, hr, oz] at h
+    · simp [stored, hbt, hr] at h
   | some o => simp only [stored, hbt, show oz.noOuts = true from rfl, ↓reduceIte, reduceCtorEq] at h
 
 /-- Rule ("a settle never lets the settler steer the flow; its outputs are a claim z0 checks"). For ANY
@@ -906,7 +935,21 @@ theorem settle_outputs_observed (fa : Nat) (v : View) (st : Stp) (c out : Option
     exact ⟨by simp [hr], by simp⟩
   · simp only [Bool.not_eq_true] at hbt
     cases c with
-    | none => simp [stored, hbt] at h
+    | none =>
+      cases ht : st.tgt with
+      | known b =>
+        cases hl : look v b with
+        | none => simp [stored, hbt, ht, hl] at h
+        | some r =>
+          simp only [stored, hbt, ht, hl, oz_absent, oz_absentBlank, Bool.false_eq_true, ↓reduceIte, Option.map_some, Option.some.injEq] at h
+          subst h
+          obtain ⟨hm, hid⟩ := look_mem hl
+          refine ⟨by simp, fun o' ho' => ?_⟩
+          cases ho'
+          simp only [observed, List.any_eq_true, Bool.and_eq_true, beq_iff_eq]
+          exact ⟨r, hm, rfl, by simp [bound, ht, hid]⟩
+      | create => simp [stored, hbt, ht] at h
+      | outside => simp [stored, hbt, ht] at h
     | some o =>
       simp only [stored, hbt, Bool.false_eq_true, ↓reduceIte] at h
       cases ht : st.tgt with
@@ -963,7 +1006,10 @@ theorem settle_outputs_not_steered (fa : Nat) (v : View) (st : Stp)
       ∃ r, look v b = some r ∧ o = some r.out := by
     intro b c o ht h
     cases c with
-    | none => simp [stored, hbt] at h
+    | none =>
+      cases hl : look v b with
+      | none => simp [stored, hbt, ht, hl] at h
+      | some r => exact ⟨r, rfl, by simpa [stored, hbt, ht, hl] using h.symm⟩
     | some x =>
       simp only [stored, hbt, Bool.false_eq_true, ↓reduceIte, ht, show oz.idEq = true from rfl,
         show oz.reread = true from rfl, Bool.true_and, bne_iff_ne, ne_eq, ite_not] at h
@@ -978,7 +1024,7 @@ theorem settle_outputs_not_steered (fa : Nat) (v : View) (st : Stp)
     intro c o ht h
     have hk : st.keyed = true := by simpa [blindT_oz, ht] using hbt
     cases c with
-    | none => simp [stored, hbt] at h
+    | none => simp [stored, hbt, ht] at h
     | some x =>
       simp only [stored, hbt, Bool.false_eq_true, ↓reduceIte, ht] at h
       cases hl : look v x.id with
@@ -1005,6 +1051,39 @@ theorem settle_outputs_not_steered (fa : Nat) (v : View) (st : Stp)
     subst this
     rw [e1, e2]
   | outside => simp [blindT_oz, ht] at hbt
+
+/-- Rule ("a landed settle may leave the outputs out"): for a call on a record its request names, a claim with no outputs
+is the claim that names that record: z0 answers both alike, whatever other value the second one gives. So asking for the
+outputs decides nothing z0 stores. -/
+theorem absent_is_the_right_claim (fa : Nat) (v : View) (st : Stp) {b : Nat} (hb : st.tgt = .known b) (val : Nat) :
+    stored oz fa v st none = stored oz fa v st (some ⟨b, val⟩) := by
+  simp [stored, blindT_oz, hb]
+
+/-- Rule ("a step whose output cannot be read back stays refused"): with no outputs given, a known record the flow's account
+cannot read, a create on a target that records the key (the claim has to name the record), and a step z0 cannot read back
+whose output is read, are each refused. -/
+theorem absent_refused_unreadable (fa : Nat) (v : View) (st : Stp)
+    (h : (∃ b, st.tgt = .known b ∧ look v b = none) ∨ (st.tgt = .create ∧ st.keyed = true) ∨
+      ((st.tgt = .outside ∨ (st.tgt = .create ∧ st.keyed = false)) ∧ st.read = true)) :
+    stored oz fa v st none = none := by
+  rcases h with ⟨b, hb, hl⟩ | ⟨ht, hk⟩ | ⟨ht | ⟨ht, hk⟩, hr⟩
+  · simp [stored, blindT_oz, hb, hl]
+  · simp [stored, blindT_oz, ht, hk]
+  · simp [stored, blindT_oz, ht, hr]
+  · simp [stored, blindT_oz, ht, hk, hr]
+
+/-- Rule ("a settle that gives outputs behaves as before"): the rule before (`absent` off) and this one answer every claim
+with outputs alike, and every claim on a step that names no record. -/
+theorem given_as_before (fa : Nat) (v : View) (st : Stp) (c : Option Out)
+    (h : c ≠ none ∨ ∀ b, st.tgt ≠ .known b) : stored oz fa v st c = stored { absent := false } fa v st c := by
+  cases c with
+  | some o => rfl
+  | none =>
+    have h := h.resolve_left (by simp)
+    cases ht : st.tgt with
+    | known b => exact absurd ht (h b)
+    | create => simp [stored, blindT, ht, oz]
+    | outside => simp [stored, blindT, ht, oz]
 
 /-- Ann's probe (rev1832-exp1). The flow's account is 1. The victim's refund 7 was made by account 2 at 0. The step
 `a` reserves (a create, key 11, sent at 5, on a target that records the key) and `pay {id: $steps.a.rid}` reads its
@@ -1058,6 +1137,22 @@ theorem each_output_check_bites :
     stored oz 1 vAll ⟨.outside, 11, 5, true, false⟩ none = none ∧
     stored { unread := false } 1 vAll ⟨.outside, 11, 5, true, false⟩ none = some none ∧
     stored oz 1 vAll ⟨.outside, 11, 5, false, false⟩ none = some none := by
+  decide
+
+/-- Witness and controls of a claim with no outputs, on the call on record 8 whose output the undo reads. z0 stores what the
+flow reads of record 8; the rule before refused the claim (`absent` off). Taken as "no outputs" (`absentBlank`), the undo
+would read a value nobody observed, on a record the flow can read and on one it cannot, where z0 refuses. -/
+theorem absent_claim_reads_the_record :
+    stored oz 1 vAll onResv none = some (some resv.out) ∧
+    stored { absent := false } 1 vAll onResv none = none ∧
+    stored { absentBlank := true } 1 vAll onResv none = some none ∧
+    stored { absentBlank := true } 1 [victim] onResv none = some none ∧ stored oz 1 [victim] onResv none = none := by
+  decide
+
+/-- What a claim with outputs still catches: a person who looked at another record. Naming it is refused; leaving the
+outputs out says nothing of the record looked at, so the page names the record before the claim. -/
+theorem naming_catches_the_wrong_record :
+    stored oz 1 vAll onResv (some other.out) = none ∧ stored oz 1 vAll onResv none = some (some resv.out) := by
   decide
 
 /-- Witness (the World of `settle_outputs_not_steered` can hold): Ann's view without the records the controls add, one

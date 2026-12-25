@@ -9,12 +9,15 @@ An invitation (`invitation`, identity's resource) is `(id, email, state, expires
 `state` is `pending`, `accepted`, `expired` or `revoked`; the only creation is `create` (pending, `expires_at` set by the
 Hook). A seed flow's `send` mints the token (32 bytes of crypto/rand), keeps `token_hash = H(token)` and creates the
 mail record whose Secret member holds the token until the mail handler delivers it (`deliver`). `revoke` and `expire`
-leave `pending` and null the hash. `accept` is `POST /invitations/accept {token}`, public, judged only by identity's
+leave `pending` and null the hash. `accept` is `POST /invitations/accept {token}`, with a `password` or none, public,
+judged only by identity's
 `Confirms`: it finds the invitation `WHERE token_hash = H(token) AND state = 'pending' AND expires_at > now`, and then,
-by the user of the invitation's address: none, a new verified user (`CreateIfAbsentOn`); live and unverified, the proof
+by the user of the invitation's address: none, a new verified user (`CreateIfAbsentOn`) with the password of the body; live and unverified, the proof
 (the user is marked verified, the password set before the proof is deleted, every token and key of the user is revoked:
-Otp's clear, the pre-hijack rule); live and verified, nothing; disabled, refused and nothing written. It answers 204 and
-never a session. Every refusal is the one answer `401`. The seed flow's `expire` is bookkeeping: `accept` itself refuses at
+Otp's clear, the pre-hijack rule) and the password of the body is stored; live and verified, nothing, the password of
+the body dropped; disabled, refused and nothing written. It answers 204 and
+never a session. Every refusal of a token or an account is the one answer `401`; a password the policy refuses is a `422`
+before any of it is read. The seed flow's `expire` is bookkeeping: `accept` itself refuses at
 `now >= expires_at`.
 
 Model. The user table, the credentials and the challenges are Otp's store (`Otp.S`, its `User`, `proves`, `revokeAll`,
@@ -60,6 +63,16 @@ Laws.
   `echo_send_leaks`, `uncut_hash_leaks`; `presented_draw_distinguishes` (the freshness hypothesis is needed); `deliver_wipes`.
 * `accept_creates_verified`, `accept_new_address`, `accept_no_role` (every step), `accept_emails_unique`
   (`CreateIfAbsent`: the table keeps one user per address); control `create_not_absent_breaks`.
+* The password of an accept. `accept_new_address`, `accept_first_proof`, `accept_verified_keeps`: what the accept leaves of
+  the account table in each of the three cases, exactly: the new row holds the password; the row nobody had proved holds
+  it in place of the one set before; an account verified before is not written at all. `verified_account_kept`: over any
+  run of invitations, with any passwords, a verified user's row stays as it is, so an invitation is no way to reset a
+  password. `account_changes_only_with_accept`: whatever changes an account is one step with the accept it logs.
+  `second_accept_writes_nothing`: of two accepts of one token the later is the 401 and stores no password.
+  `bad_password_refused_first`: a password the policy refuses is a 422 of the body alone. `invite_answer_independent` now
+  holds with any passwords in the requests. Witnesses `password_witness`, `password_hypotheses_met`. Controls
+  `password_always_resets`, `late_policy_leaks`, `stale_accept_overwrites` (the user read below SERIALIZABLE),
+  `split_password_breaks` (accept and password in two transactions).
 
 What the Go and PostgreSQL must do (the Go test list):
 - [ ] the clear token is made in the `send` Hook only (32 bytes of crypto/rand, per attempt, in the retry loop), its
@@ -93,7 +106,19 @@ What the Go and PostgreSQL must do (the Go test list):
 - [ ] a disabled user's address: 401 and nothing written (decision: the design's; the answer differs from a new address,
   `disabled_answer_differs`, and only the holder of the mailbox sees it).
 - [ ] `accept` moves the invitation, nulls `token_hash`, and writes no grant (`accept_no_role`); it answers
-  204 and issues no session; a new person sets a password by the reset path.
+  204 and issues no session; without a password in the body a new person sets one by the reset path.
+- [ ] the password: it is checked against the policy (422) from the body alone, before the token, the client or the user is
+  read, and it is hashed after the throttle and before the transaction, once, for every body that has one
+  (`bad_password_refused_first`, `late_policy_leaks`): neither the status nor the time tells a verified address from
+  another. It is stored in the accept's own transaction, after the clear, when the insert made the user or the row read
+  there with its lock has no `email_verified_at` (`accept_new_address`, `accept_first_proof`), and never otherwise
+  (`verified_account_kept`): a verified account that has no password keeps having none. The answer is 204 in all three
+  and says nothing of the password, and no event or log line tells the cases apart to the caller; the page's notice is one
+  text, and it names the way to a new password, since a verified person's typed one was dropped.
+- [ ] two concurrent accepts of one token with two passwords: one 204, one 401, the stored password is the 204's
+  (`second_accept_writes_nothing`); of two invitations to one unproved address: both 204, the stored password is the
+  first commit's (`stale_accept_overwrites`); the insert or the write of the password failing leaves the invitation
+  pending and the token good (`account_changes_only_with_accept`, `split_password_breaks`).
 - [ ] a known unverified user: the password set before the proof is deleted and every token and key of the user ends
   (`accept_is_proof_clear`, `accept_ends_credentials`); `accept` is in identity's `Only` and `Confirms`: core's
   `/invitations/{id}/accept` is 403 whatever the rows; the instance of `ConfirmFact.only_effect_kept` is the `ConfirmFact` test.
@@ -103,7 +128,8 @@ What the Go and PostgreSQL must do (the Go test list):
 - [ ] the user ids, the invitation ids and the tokens are random (uuid v4, 256 bits): a presented token never equals a
   drawn one (the hypothesis of `token_ni`).
 
-Not modelled: the throttle (Throttle.lean); the seed flow's own run and its wait (FlowWait.lean); the mail's delivery
+Not modelled: the hash of a password and its time; the client's sign-up mode; an accept that also links a sign-in of
+another provider (Accounts.lean); the page; the throttle (Throttle.lean); the seed flow's own run and its wait (FlowWait.lean); the mail's delivery
 guarantees and the resend (a new invitation: a new record, a new token); `email_key` folding; SHA-256; timing beyond
 the answer; the SERIALIZABLE retry (the run is the serial order of committed requests); the instance of ConfirmFact
 (`ConfirmFact`'s law, `only_effect_kept` and `rows_judge_the_rest`, applies to the move `accept`, which is the engine's).
@@ -167,13 +193,19 @@ structure Ik where
   absent : Bool := true
   /-- A control: the create answers 409 for an address that has a user (an enumeration oracle for the inviter). -/
   knownAddr : Bool := false
+  /-- The password policy, a function of the password alone. -/
+  okPw : Otp.Pw → Bool := fun _ => true
+  /-- A control: the password of an accept is written on an account that was verified before too. -/
+  pwAlways : Bool := false
+  /-- A control: the policy is asked only where the password would be written. -/
+  pwLate : Bool := false
 
 inductive Req
   | create (id : Nat) (e : Email) (t ttl : Nat)
   | send (id v : Nat)
   | revoke (id : Nat)
   | expire (id : Nat)
-  | accept (p t : Nat) (u : Tokens.Uuid)
+  | accept (p t : Nat) (u : Tokens.Uuid) (pw : Option Otp.Pw := none)
   | get (id : Nat)
   | list
   | deliver (id : Nat)
@@ -199,33 +231,57 @@ def badAns (K : Ik) (s : S) (p t : Nat) : Ans :=
   if !K.uniform && s.invs.any (fun j => decide (j.hash = some (K.H p) ∧ j.exp ≤ t)) then ⟨410, [], []⟩
   else ⟨401, [], []⟩
 
+/-- The password an accept stores, with the serial of its write; none when the body has none. -/
+def pwOf (o : Otp.S) (pw : Option Otp.Pw) : Option (Otp.Pw × Nat) := pw.map (·, o.serial)
+
+/-- The next serial after a write of `pw`. -/
+def nextSerial (o : Otp.S) (pw : Option Otp.Pw) : Nat := if pw.isSome then o.serial + 1 else o.serial
+
+/-- Write the password on user `u`; nothing when the body has none. -/
+def givePw (o : Otp.S) (u : Tokens.Uuid) : Option Otp.Pw → Otp.S
+  | none => o
+  | some q => { Otp.setUser o u (fun x => { x with pw := some (q, o.serial) }) with serial := o.serial + 1 }
+
+/-- This accept makes the account or is the first proof of its address (read by `pwLate` only). -/
+def firstProof (K : Ik) (s : S) (p t : Nat) : Bool :=
+  match s.invs.find? (hit K p t) with
+  | none => false
+  | some i => (Otp.userByEmail s.o i.email).all fun x => !x.verified && decide (x.id ∉ s.dis)
+
+/-- The password of the body is refused by the policy, before the token is looked at. -/
+def badPw (K : Ik) (s : S) (p t : Nat) (pw : Option Otp.Pw) : Bool :=
+  pw.any (fun q => !K.okPw q) && (!K.pwLate || firstProof K s p t)
+
 def commit (K : Ik) (s : S) (p t : Nat) (i : Inv) (o : Otp.S) (uid : Tokens.Uuid) : S × Ans :=
   let invs' := upd (fun j => hit K p t j && decide (j.id = i.id))
     (fun j => { j with life := .accepted, hash := if K.nullHash then none else j.hash }) s.invs
   ({ s with o := o, accLog := i.id :: s.accLog, invs := invs', accUser := (i.id, uid) :: s.accUser }, ⟨204, [], []⟩)
 
-def accept (K : Ik) (s : S) (p t : Nat) (u : Tokens.Uuid) : S × Ans :=
+def accept (K : Ik) (s : S) (p t : Nat) (u : Tokens.Uuid) (pw : Option Otp.Pw) : S × Ans :=
   match s.invs.find? (hit K p t) with
   | none => (s, badAns K s p t)
   | some i =>
     match (if K.absent then Otp.userByEmail s.o i.email else none) with
-    | none => commit K s p t i { s.o with users := s.o.users ++ [⟨u, i.email, true, none⟩] } u
+    | none => commit K s p t i
+        { s.o with users := s.o.users ++ [⟨u, i.email, true, pwOf s.o pw⟩], serial := nextSerial s.o pw } u
     | some x =>
       if decide (x.id ∈ s.dis) then (s, badAns K s p t)
-      else if x.verified then commit K s p t i s.o x.id
-      else commit K s p t i (proofClear K.k s.o t x.id i.email) x.id
+      else if x.verified then commit K s p t i (if K.pwAlways then givePw s.o x.id pw else s.o) x.id
+      else commit K s p t i (givePw (proofClear K.k s.o t x.id i.email) x.id pw) x.id
 
 /-- What the accept does to the user table, as a value: `none` is a refusal (a disabled user). -/
-def userStep (K : Ik) (s : S) (t : Nat) (i : Inv) (u : Tokens.Uuid) : Option (Otp.S × Tokens.Uuid) :=
+def userStep (K : Ik) (s : S) (t : Nat) (i : Inv) (u : Tokens.Uuid) (pw : Option Otp.Pw) : Option (Otp.S × Tokens.Uuid) :=
   match (if K.absent then Otp.userByEmail s.o i.email else none) with
-  | none => some ({ s.o with users := s.o.users ++ [⟨u, i.email, true, none⟩] }, u)
+  | none => some
+      ({ s.o with users := s.o.users ++ [⟨u, i.email, true, pwOf s.o pw⟩], serial := nextSerial s.o pw }, u)
   | some x =>
     if decide (x.id ∈ s.dis) then none
-    else if x.verified then some (s.o, x.id)
-    else some (proofClear K.k s.o t x.id i.email, x.id)
+    else if x.verified then some (if K.pwAlways then givePw s.o x.id pw else s.o, x.id)
+    else some (givePw (proofClear K.k s.o t x.id i.email) x.id pw, x.id)
 
-theorem accept_eq {K : Ik} {s : S} {p t : Nat} {u : Tokens.Uuid} {i : Inv} (hf : s.invs.find? (hit K p t) = some i) :
-    accept K s p t u = match userStep K s t i u with
+theorem accept_eq {K : Ik} {s : S} {p t : Nat} {u : Tokens.Uuid} {pw : Option Otp.Pw} {i : Inv}
+    (hf : s.invs.find? (hit K p t) = some i) :
+    accept K s p t u pw = match userStep K s t i u pw with
       | none => (s, badAns K s p t)
       | some (o, uid) => commit K s p t i o uid := by
   unfold accept userStep
@@ -266,7 +322,7 @@ def step (K : Ik) (s : S) : Req → S × Ans
   | .send id v => send K s id v
   | .revoke id => move K s id .revoked
   | .expire id => move K s id .expired
-  | .accept p t u => accept K s p t u
+  | .accept p t u pw => if badPw K s p t pw then (s, ⟨422, [], []⟩) else accept K s p t u pw
   | .get id =>
     match s.invs.find? (fun j => decide (j.id = id)) with
     | some j => (s, ⟨200, [cut K s j], []⟩)
@@ -377,8 +433,11 @@ theorem step_shape {K : Ik} (hs : K.stateCheck = true) (hn : K.nullHash = true) 
     · refine Or.inr (Or.inr (Or.inl ⟨isP id, _, rfl, rfl, ?_, fun x => rfl, ?_⟩))
       · intro x hx; simp [isP] at hx; exact hx.2
       · intro x _ _; simp [hn]
-  | accept p t u =>
-    simp only [step, accept]
+  | accept p t u pw =>
+    simp only [step]
+    split
+    · exact Or.inl ⟨rfl, rfl⟩
+    simp only [accept]
     rcases hh : s.invs.find? (hit K p t) with _ | i
     · exact Or.inl ⟨rfl, rfl⟩
     · have hi := List.mem_of_find?_eq_some hh
@@ -388,8 +447,7 @@ theorem step_shape {K : Ik} (hs : K.stateCheck = true) (hn : K.nullHash = true) 
       · exact commit_shape hs hn hi hhit _ _
       · split_ifs
         · exact Or.inl ⟨rfl, rfl⟩
-        · exact commit_shape hs hn hi hhit _ _
-        · exact commit_shape hs hn hi hhit _ _
+        all_goals exact commit_shape hs hn hi hhit _ _
   | get id =>
     unfold Shape
     simp only [step]
@@ -510,8 +568,8 @@ theorem invite_once {K : Ik} (hs : K.stateCheck = true) (hn : K.nullHash = true)
     (es : List Req) : (run K s es).accLog.Nodup :=
   (run_good hs hn s hg es).nodup
 
-theorem accept_log (K : Ik) (s : S) (p t : Nat) (u : Tokens.Uuid) :
-    (accept K s p t u).1.accLog = s.accLog ∨ (accept K s p t u).2.status = 204 := by
+theorem accept_log (K : Ik) (s : S) (p t : Nat) (u : Tokens.Uuid) (pw : Option Otp.Pw) :
+    (accept K s p t u pw).1.accLog = s.accLog ∨ (accept K s p t u pw).2.status = 204 := by
   unfold accept
   split
   · exact Or.inl rfl
@@ -523,16 +581,34 @@ theorem accept_log (K : Ik) (s : S) (p t : Nat) (u : Tokens.Uuid) :
 theorem log_only_on_204 (K : Ik) (s : S) (r : Req) (h : (step K s r).1.accLog ≠ s.accLog) :
     (step K s r).2.status = 204 := by
   cases r with
-  | accept p t u => exact (accept_log K s p t u).resolve_left h
+  | accept p t u pw =>
+    simp only [step] at h ⊢
+    split at h
+    · exact absurd rfl h
+    · rename_i hb; simp only [hb]; exact (accept_log K s p t u pw).resolve_left h
   | _ => exfalso; apply h; first | rfl | (simp only [step, send, move, deliver]; repeat' split) <;> rfl
 
 /-! ## the guards of accept: the token, the state, the time, the one answer -/
 
+theorem goodPw {K : Ik} {s : S} {p t : Nat} {pw : Option Otp.Pw} (hp : pw.all K.okPw = true) :
+    badPw K s p t pw = false := by
+  cases pw <;> simp_all [badPw]
+
+/-- An accept answered 204 had a password the policy takes, or none: it is `accept`. -/
+theorem step_accept_204 {K : Ik} {s : S} {p t : Nat} {u : Tokens.Uuid} {pw : Option Otp.Pw}
+    (h : (step K s (.accept p t u pw)).2.status = 204) :
+    badPw K s p t pw = false ∧ step K s (.accept p t u pw) = accept K s p t u pw := by
+  cases hb : badPw K s p t pw
+  · simp [step, hb]
+  · simp [step, hb] at h
+
 theorem accept_needs_live_token {K : Ik} (hs : K.stateCheck = true) (ht : K.timeCheck = true) {s : S}
-    {p t : Nat} {u : Tokens.Uuid} (h : (step K s (.accept p t u)).2.status = 204) :
+    {p t : Nat} {u : Tokens.Uuid} {pw : Option Otp.Pw} (h : (step K s (.accept p t u pw)).2.status = 204) :
     ∃ i ∈ s.invs, i.hash = some (K.H p) ∧ i.life = .pending ∧ t < i.exp := by
+  obtain ⟨-, he⟩ := step_accept_204 h
+  rw [he] at h
   rcases hh : s.invs.find? (hit K p t) with _ | i
-  · simp only [step, accept, hh, badAns] at h
+  · simp only [accept, hh, badAns] at h
     split_ifs at h <;> simp at h
   · have hi := List.mem_of_find?_eq_some hh
     have hhit := List.find?_some hh
@@ -542,10 +618,11 @@ theorem accept_needs_live_token {K : Ik} (hs : K.stateCheck = true) (ht : K.time
     exact ⟨by tauto, by tauto, by tauto⟩
 
 /-- At or after `expires_at` an accept is refused and writes nothing, whatever the flow did (`expire` run or not: the
-hypothesis does not read the state). -/
+hypothesis does not read the state); the password is one the policy takes (`bad_password_refused_first`). -/
 theorem late_accept_refused {K : Ik} (hu : K.uniform = true) (ht : K.timeCheck = true) {s : S} {p t : Nat}
-    {u : Tokens.Uuid} (h : ∀ j ∈ s.invs, j.hash = some (K.H p) → j.exp ≤ t) :
-    step K s (.accept p t u) = (s, ⟨401, [], []⟩) := by
+    {u : Tokens.Uuid} {pw : Option Otp.Pw} (hp : pw.all K.okPw = true)
+    (h : ∀ j ∈ s.invs, j.hash = some (K.H p) → j.exp ≤ t) :
+    step K s (.accept p t u pw) = (s, ⟨401, [], []⟩) := by
   have hn : s.invs.find? (hit K p t) = none := by
     rw [List.find?_eq_none]
     intro j hj hjh
@@ -555,13 +632,14 @@ theorem late_accept_refused {K : Ik} (hu : K.uniform = true) (ht : K.timeCheck =
     have h2 : t < j.exp := by tauto
     have := h j hj h1
     omega
-  simp [step, accept, hn, badAns, hu]
+  simp [step, goodPw hp, accept, hn, badAns, hu]
 
 /-- Every accept that is not answered 204 is the one 401 and writes nothing (an unknown, used, revoked, expired,
-malformed token, a disabled user). -/
-theorem accept_refusal_uniform {K : Ik} (hu : K.uniform = true) (s : S) (p t : Nat) (u : Tokens.Uuid) :
-    step K s (.accept p t u) = (s, ⟨401, [], []⟩) ∨ (step K s (.accept p t u)).2 = ⟨204, [], []⟩ := by
-  show (accept K s p t u = (s, ⟨401, [], []⟩)) ∨ (accept K s p t u).2 = ⟨204, [], []⟩
+malformed token, a disabled user), for a body whose password the policy takes or that has none. -/
+theorem accept_refusal_uniform {K : Ik} (hu : K.uniform = true) (s : S) (p t : Nat) (u : Tokens.Uuid)
+    {pw : Option Otp.Pw} (hp : pw.all K.okPw = true) :
+    step K s (.accept p t u pw) = (s, ⟨401, [], []⟩) ∨ (step K s (.accept p t u pw)).2 = ⟨204, [], []⟩ := by
+  simp only [step, goodPw hp, Bool.false_eq_true, ↓reduceIte]
   unfold accept
   split
   · left; simp [badAns, hu]
@@ -569,16 +647,23 @@ theorem accept_refusal_uniform {K : Ik} (hu : K.uniform = true) (s : S) (p t : N
     · right; rfl
     · split_ifs
       · left; simp [badAns, hu]
-      · right; rfl
-      · right; rfl
+      all_goals right; rfl
+
+/-- A password the policy refuses is a 422 of the body alone: the same for every token, address and store, with nothing
+written. -/
+theorem bad_password_refused_first {K : Ik} (hl : K.pwLate = false) (s : S) (p t : Nat) (u : Tokens.Uuid)
+    {q : Otp.Pw} (hq : K.okPw q = false) : step K s (.accept p t u (some q)) = (s, ⟨422, [], []⟩) := by
+  simp [step, badPw, hl, hq]
 
 /-! ## the user of the accept: verified, no role, one per address, the proof is Otp's -/
 
 /-- Structural: no step of the model writes `roles`, so this holds of any engine; the Go test "writes no grant" is the check. -/
 theorem accept_no_role (K : Ik) (s : S) (r : Req) : (step K s r).1.roles = s.roles := by
   cases r with
-  | accept p t u =>
-    show (accept K s p t u).1.roles = s.roles
+  | accept p t u pw =>
+    simp only [step]
+    split
+    · rfl
     unfold accept
     split
     · rfl
@@ -596,14 +681,41 @@ theorem commit_acc {K : Ik} {s : S} {p t : Nat} {i : Inv} {o : Otp.S} {uid : Tok
     mem_upd.2 ⟨i, hi, rfl⟩, ?_⟩
   simp [hh, commit]
 
+@[simp] theorem givePw_tok (o : Otp.S) (u : Tokens.Uuid) (pw : Option Otp.Pw) : (givePw o u pw).tok = o.tok := by
+  cases pw <;> rfl
+
+theorem givePw_emails (o : Otp.S) (u : Tokens.Uuid) (pw : Option Otp.Pw) :
+    (givePw o u pw).users.map (·.email) = o.users.map (·.email) := by
+  cases pw with
+  | none => rfl
+  | some q =>
+    simp only [givePw, Otp.setUser, List.map_map]
+    refine List.map_congr_left fun y _ => ?_
+    simp only [Function.comp]
+    split <;> rfl
+
+/-- The table after the first proof of a known address: the user's row, verified, with the password of the body or none;
+every other row as it was. -/
+theorem firstProof_users (k : Otp.Cfg) (o : Otp.S) (t : Nat) (x : Tokens.Uuid) (e : Email) (pw : Option Otp.Pw) :
+    (givePw (proofClear k o t x e) x pw).users =
+      o.users.map fun y => if y.id = x then { Otp.proves Tokens.Purpose.verify e y with pw := pwOf o pw } else y := by
+  cases pw with
+  | none => simp [givePw, proofClear, Otp.setUser, Otp.revokeAll, pwOf]
+  | some q =>
+    simp only [givePw, proofClear, Otp.setUser, Otp.revokeAll, List.map_map, pwOf, Option.map_some]
+    refine List.map_congr_left fun y _ => ?_
+    by_cases h : y.id = x <;> simp [Function.comp, h, Otp.proves]
+
 /-- `accept` creates a verified user: the accepted invitation names a user of its address, whose email is verified. -/
-theorem accept_creates_verified {K : Ik} (hs : K.stateCheck = true) (ha : K.absent = true) {s : S} {p t : Nat}
-    {u : Tokens.Uuid} (h : (step K s (.accept p t u)).2.status = 204) :
-    ∃ i ∈ s.invs, i.hash = some (K.H p) ∧ ∃ x ∈ (step K s (.accept p t u)).1.o.users, x.email = i.email ∧
-      x.verified = true ∧ ∃ j ∈ (step K s (.accept p t u)).1.invs, j.id = i.id ∧ j.life = .accepted ∧
-        (i.id, x.id) ∈ (step K s (.accept p t u)).1.accUser := by
+theorem accept_creates_verified {K : Ik} (ha : K.absent = true) (hk : K.pwAlways = false) {s : S}
+    {p t : Nat} {u : Tokens.Uuid} {pw : Option Otp.Pw} (h : (step K s (.accept p t u pw)).2.status = 204) :
+    ∃ i ∈ s.invs, i.hash = some (K.H p) ∧ ∃ x ∈ (step K s (.accept p t u pw)).1.o.users, x.email = i.email ∧
+      x.verified = true ∧ ∃ j ∈ (step K s (.accept p t u pw)).1.invs, j.id = i.id ∧ j.life = .accepted ∧
+        (i.id, x.id) ∈ (step K s (.accept p t u pw)).1.accUser := by
+  obtain ⟨-, he⟩ := step_accept_204 h
+  rw [he] at h ⊢
   rcases hh : s.invs.find? (hit K p t) with _ | i
-  · simp only [step, accept, hh, badAns] at h
+  · simp only [accept, hh, badAns] at h
     split_ifs at h <;> simp at h
   · have hi := List.mem_of_find?_eq_some hh
     have hhit := List.find?_some hh
@@ -611,10 +723,10 @@ theorem accept_creates_verified {K : Ik} (hs : K.stateCheck = true) (ha : K.abse
       unfold hit at hhit; simp at hhit; tauto
     refine ⟨i, hi, hbit, ?_⟩
     revert h
-    simp only [step, accept, hh, ha, ite_true]
+    simp only [accept, hh, ha, hk, ite_true, Bool.false_eq_true, ite_false]
     split
     · intro _
-      exact ⟨⟨u, i.email, true, none⟩, by simp [commit], rfl, rfl, commit_acc hi hhit⟩
+      exact ⟨⟨u, i.email, true, pwOf s.o pw⟩, by simp [commit], rfl, rfl, commit_acc hi hhit⟩
     · rename_i x hx
       have hxm : x ∈ s.o.users := List.mem_of_find?_eq_some hx
       have hxe : x.email = i.email := by
@@ -625,25 +737,46 @@ theorem accept_creates_verified {K : Ik} (hs : K.stateCheck = true) (ha : K.abse
       · intro _
         exact ⟨x, hxm, hxe, hv, commit_acc hi hhit⟩
       · intro _
-        refine ⟨{ Otp.proves Tokens.Purpose.verify i.email x with pw := none }, ?_, ?_, ?_, commit_acc hi hhit⟩
-        · simp only [commit, proofClear, Otp.setUser, Otp.revokeAll]
+        refine ⟨{ Otp.proves Tokens.Purpose.verify i.email x with pw := pwOf s.o pw }, ?_, ?_, ?_, commit_acc hi hhit⟩
+        · simp only [commit, firstProof_users]
           exact List.mem_map.2 ⟨x, hxm, by simp⟩
         · simp [Otp.proves, hxe]
         · simp [Otp.proves]
 
-/-- A new address: the accept appends one user, verified, with no password, to the table. -/
-theorem accept_new_address {K : Ik} (hs : K.stateCheck = true) (ha : K.absent = true) {s : S} {p t : Nat}
-    {u : Tokens.Uuid} {i : Inv} (hh : s.invs.find? (hit K p t) = some i)
+/-- A new address: the accept appends one user, verified, with the password of the body (none without one), and changes
+no other row. -/
+theorem accept_new_address {K : Ik} (ha : K.absent = true) {s : S} {p t : Nat} {u : Tokens.Uuid}
+    {pw : Option Otp.Pw} (hp : pw.all K.okPw = true) {i : Inv} (hh : s.invs.find? (hit K p t) = some i)
     (hn : Otp.userByEmail s.o i.email = none) :
-    (step K s (.accept p t u)).1.o.users = s.o.users ++ [⟨u, i.email, true, none⟩] := by
-  simp [step, accept, hh, ha, hn, commit]
+    (step K s (.accept p t u pw)).1.o.users = s.o.users ++ [⟨u, i.email, true, pwOf s.o pw⟩] := by
+  simp [step, goodPw hp, accept, hh, ha, hn, commit]
+
+/-- A known address that nobody had proved: the user's row is verified and holds the password of the body, or none:
+never the one set before the proof (whoever signed the address up). No other row changes. -/
+theorem accept_first_proof {K : Ik} (ha : K.absent = true) {s : S} {p t : Nat} {u : Tokens.Uuid}
+    {pw : Option Otp.Pw} (hp : pw.all K.okPw = true) {i : Inv} (hh : s.invs.find? (hit K p t) = some i)
+    {x : Otp.User} (hx : Otp.userByEmail s.o i.email = some x) (hv : x.verified = false) (hd : x.id ∉ s.dis) :
+    (step K s (.accept p t u pw)).1.o.users = s.o.users.map fun y =>
+      if y.id = x.id then { Otp.proves Tokens.Purpose.verify i.email y with pw := pwOf s.o pw } else y := by
+  simp [step, goodPw hp, accept, hh, ha, hx, hv, hd, commit, firstProof_users]
+
+/-- An address verified before: the accept writes nothing of the account, whatever password the body has: no password, no
+key, no token, no challenge. The invitation is accepted all the same, with the same 204. -/
+theorem accept_verified_keeps {K : Ik} (ha : K.absent = true) (hk : K.pwAlways = false) {s : S} {p t : Nat}
+    {u : Tokens.Uuid} {pw : Option Otp.Pw} (hp : pw.all K.okPw = true) {i : Inv}
+    (hh : s.invs.find? (hit K p t) = some i) {x : Otp.User} (hx : Otp.userByEmail s.o i.email = some x)
+    (hv : x.verified = true) (hd : x.id ∉ s.dis) :
+    (step K s (.accept p t u pw)).1.o = s.o ∧ (step K s (.accept p t u pw)).2 = ⟨204, [], []⟩ := by
+  simp [step, goodPw hp, accept, hh, ha, hx, hv, hd, hk, commit]
 
 /-- One user per address: the accept keeps the addresses of the table distinct (CreateIfAbsent). -/
 theorem accept_emails_unique {K : Ik} (ha : K.absent = true) {s : S} (hu : (s.o.users.map (·.email)).Nodup)
     (r : Req) : ((step K s r).1.o.users.map (·.email)).Nodup := by
   cases r with
-  | accept p t u =>
-    show ((accept K s p t u).1.o.users.map (·.email)).Nodup
+  | accept p t u pw =>
+    simp only [step]
+    split
+    · exact hu
     unfold accept
     split
     · exact hu
@@ -661,8 +794,9 @@ theorem accept_emails_unique {K : Ik} (ha : K.absent = true) {s : S} (hu : (s.o.
         simpa using this
       · split_ifs
         · exact hu
+        · simp only [commit, givePw_emails]; exact hu
         · exact hu
-        · simp only [commit, proofClear, Otp.setUser, Otp.revokeAll, List.map_map]
+        · simp only [commit, givePw_emails, proofClear, Otp.setUser, Otp.revokeAll, List.map_map]
           convert hu using 2
           funext y
           simp only [Function.comp]
@@ -680,16 +814,145 @@ theorem accept_is_proof_clear (k : Otp.Cfg) (s : Otp.S) (t : Tokens.Time) (u : T
 
 /-- And its credentials end: after the accept of a known unverified user, no token or key of the user from before
 verifies, after any later token events (Tokens' `reset_revokes_all`). -/
-theorem accept_ends_credentials {K : Ik} (ha : K.absent = true) {s : S} {p t : Nat} {u : Tokens.Uuid} {i : Inv}
-    {x : Otp.User} (hh : s.invs.find? (hit K p t) = some i) (hx : Otp.userByEmail s.o i.email = some x)
+theorem accept_ends_credentials {K : Ik} (ha : K.absent = true) {s : S} {p t : Nat} {u : Tokens.Uuid}
+    {pw : Option Otp.Pw} (hp : pw.all K.okPw = true) {i : Inv} {x : Otp.User} (hh : s.invs.find? (hit K p t) = some i) (hx : Otp.userByEmail s.o i.email = some x)
     (hv : x.verified = false) (hd : x.id ∉ s.dis) (hI : Tokens.Inv K.k.c K.k.H s.o.tok) :
     ∀ z ∈ s.o.tok.rows, z.actor = Tokens.userActor x.id → ∀ es tok, z.digest = K.k.H tok → ∀ t' a,
-      Tokens.verify K.k.H (Tokens.run K.k.c K.k.H (step K s (.accept p t u)).1.o.tok es) t' tok a = none := by
+      Tokens.verify K.k.H (Tokens.run K.k.c K.k.H (step K s (.accept p t u pw)).1.o.tok es) t' tok a = none := by
   intro z hz hza es tok hzd t' a
-  have : (step K s (.accept p t u)).1.o.tok = (Tokens.step K.k.c K.k.H s.o.tok t (.reset x.id)).1 := by
-    simp [step, accept, hh, ha, hx, hv, hd, commit, proofClear, Otp.setUser, Otp.revokeAll]
+  have : (step K s (.accept p t u pw)).1.o.tok = (Tokens.step K.k.c K.k.H s.o.tok t (.reset x.id)).1 := by
+    simp [step, goodPw hp, accept, hh, ha, hx, hv, hd, commit, proofClear, Otp.setUser, Otp.revokeAll]
   rw [this]
   exact Tokens.reset_revokes_all hI t x.id hz hza es tok hzd t' a
+
+/-! ## The password of an accept: only for an account the accept makes or first proves -/
+
+/-- The user ids an accept may draw. -/
+def newIds : Req → List Tokens.Uuid
+  | .accept _ _ u _ => [u]
+  | _ => []
+
+/-- One request changes the account table of a store with distinct ids in one of three ways: not at all; a new row
+appended; the row of a user whose address was not verified replaced. In each, a verified user's row stays as it is. -/
+theorem step_users {K : Ik} (ha : K.absent = true) (hk : K.pwAlways = false) (s : S) (r : Req)
+    (hid : (s.o.users.map (·.id)).Nodup) :
+    ((step K s r).1.o.users.map (·.id) = s.o.users.map (·.id) ∨
+      ∃ u ∈ newIds r, (step K s r).1.o.users.map (·.id) = s.o.users.map (·.id) ++ [u]) ∧
+    ∀ y ∈ s.o.users, y.verified = true → y ∈ (step K s r).1.o.users := by
+  have same : ∀ s' : S, s'.o = s.o → (s'.o.users.map (·.id) = s.o.users.map (·.id) ∨
+      ∃ u ∈ newIds r, s'.o.users.map (·.id) = s.o.users.map (·.id) ++ [u]) ∧
+      ∀ y ∈ s.o.users, y.verified = true → y ∈ s'.o.users := by
+    intro s' h; rw [h]; exact ⟨Or.inl rfl, fun y hy _ => hy⟩
+  cases r with
+  | accept p t u pw =>
+    simp only [step]
+    split
+    · exact same _ rfl
+    unfold accept
+    split
+    · exact same _ rfl
+    · rename_i i _
+      simp only [ha, hk, ite_true, Bool.false_eq_true, ite_false]
+      split
+      · refine ⟨Or.inr ⟨u, by simp [newIds], by simp [commit]⟩, fun y hy _ => ?_⟩
+        exact List.mem_append_left _ hy
+      · rename_i x hx
+        have hxm : x ∈ s.o.users := List.mem_of_find?_eq_some hx
+        split_ifs with hd hv
+        · exact same _ rfl
+        · exact same _ rfl
+        · simp only [commit, firstProof_users, List.map_map]
+          refine ⟨Or.inl (List.map_congr_left fun y _ => ?_), fun y hy hyv => ?_⟩
+          · simp only [Function.comp]; split <;> simp [Otp.proves]
+          · refine List.mem_map.2 ⟨y, hy, ?_⟩
+            have hne : y.id ≠ x.id := fun h => by
+              have := List.inj_on_of_nodup_map hid hy hxm h
+              subst this; exact hv hyv
+            simp [hne]
+  | _ => apply same; first | rfl | (simp only [step, send, move, deliver]; repeat' split) <;> rfl
+
+/-- Rule: "an invitation never touches an account that was verified before": whatever invitations are made, mailed,
+revoked and accepted, in any order, with any passwords, a user whose address is verified keeps its row, its password (or
+its having none) included. The ids drawn by the accepts are fresh. An invitation is no way to reset a password. -/
+theorem verified_account_kept {K : Ik} (ha : K.absent = true) (hk : K.pwAlways = false) :
+    ∀ (es : List Req) (s : S), (s.o.users.map (·.id) ++ es.flatMap newIds).Nodup →
+      ∀ y ∈ s.o.users, y.verified = true → y ∈ (run K s es).o.users
+  | [], _, _, y, hy, _ => hy
+  | r :: es, s, hf, y, hy, hyv => by
+    have hid : (s.o.users.map (·.id)).Nodup := (List.nodup_append.1 hf).1
+    obtain ⟨h1, h2⟩ := step_users ha hk s r hid
+    refine verified_account_kept ha hk es _ ?_ y (h2 y hy hyv) hyv
+    rw [List.flatMap_cons] at hf
+    rcases h1 with h | ⟨u, hu, h⟩
+    · rw [h]
+      exact hf.sublist (List.Sublist.append_left (List.sublist_append_right _ _) _)
+    · rw [h]
+      cases r <;> simp only [newIds, List.not_mem_nil, List.mem_singleton] at hu
+      subst hu
+      simpa [newIds, List.append_assoc] using hf
+
+/-- Rule: "accept and password are one transaction": a request that changes anything of an account, its password included,
+is answered 204 and logs the accept of exactly one invitation in the same step; there is no state with the one and not
+the other. -/
+theorem account_changes_only_with_accept (K : Ik) (s : S) (r : Req) (h : (step K s r).1.o ≠ s.o) :
+    ∃ i ∈ s.invs, (step K s r).1.accLog = i.id :: s.accLog ∧ (step K s r).2.status = 204 := by
+  cases r with
+  | accept p t u pw =>
+    simp only [step] at h ⊢
+    split at h
+    · exact absurd rfl h
+    · rename_i hb
+      simp only [hb]
+      rcases hf : s.invs.find? (hit K p t) with _ | i
+      · simp [accept, hf] at h
+      · refine ⟨i, List.mem_of_find?_eq_some hf, ?_⟩
+        simp only [Bool.false_eq_true, ite_false]
+        rw [accept_eq hf] at h ⊢
+        cases hu : userStep K s t i u pw with
+        | none => simp [hu] at h
+        | some r => exact ⟨rfl, rfl⟩
+  | _ => exfalso; apply h; first | rfl | (simp only [step, send, move, deliver]; repeat' split) <;> rfl
+
+/-- Rule: "two accepts race for one token: one wins, and only its password is stored". In the serial order that the two
+transactions have, the second finds no pending invitation: it is the one 401 and writes nothing, whatever password it
+carries. The invitations with this token's hash are one (the tokens are drawn). -/
+theorem second_accept_writes_nothing {K : Ik} (hn : K.nullHash = true) (hu : K.uniform = true) {s : S} {p t t' : Nat}
+    {u u' : Tokens.Uuid} {pw pw' : Option Otp.Pw} (hp' : pw'.all K.okPw = true)
+    (huniq : ∀ a ∈ s.invs, ∀ b ∈ s.invs, a.hash = some (K.H p) → b.hash = some (K.H p) → a = b)
+    (h : (step K s (.accept p t u pw)).2.status = 204) :
+    step K (step K s (.accept p t u pw)).1 (.accept p t' u' pw') =
+      ((step K s (.accept p t u pw)).1, ⟨401, [], []⟩) := by
+  obtain ⟨-, he⟩ := step_accept_204 h
+  rw [he] at h ⊢
+  rcases hf : s.invs.find? (hit K p t) with _ | i
+  · simp only [accept, hf, badAns] at h
+    split_ifs at h <;> simp at h
+  · have hi := List.mem_of_find?_eq_some hf
+    have hhit := List.find?_some hf
+    have hih : i.hash = some (K.H p) := by unfold hit at hhit; simp at hhit; tauto
+    have hinv : ∀ j ∈ (accept K s p t u pw).1.invs, j.hash ≠ some (K.H p) := by
+      rw [accept_eq hf] at h ⊢
+      cases hus : userStep K s t i u pw with
+      | none => simp only [hus, badAns] at h; split_ifs at h <;> simp at h
+      | some r =>
+        intro j hj
+        obtain ⟨j0, hj0, rfl⟩ := mem_upd.1 hj
+        by_cases hq : (hit K p t j0 && decide (j0.id = i.id)) = true
+        · simp [hq, hn]
+        · simp only [hq, Bool.false_eq_true, ite_false]
+          intro hj0h
+          have := huniq j0 hj0 i hi hj0h hih
+          subst this
+          simp [hhit] at hq
+    have hnone : (accept K s p t u pw).1.invs.find? (hit K p t') = none := by
+      rw [List.find?_eq_none]
+      intro j hj hjh
+      unfold hit at hjh
+      simp at hjh
+      exact hinv j hj (by tauto)
+    simp only [step, goodPw hp', Bool.false_eq_true, ite_false]
+    generalize accept K s p t u pw = r at hnone
+    simp [accept, hnone, badAns, hu]
 
 /-! ## invite_answer_independent -/
 
@@ -698,8 +961,8 @@ disabled user; the user table, the credentials and the challenges are free. -/
 def Ag (s1 s2 : S) : Prop :=
   s1.invs = s2.invs ∧ s1.mail = s2.mail ∧ s1.dis = [] ∧ s2.dis = [] ∧ s1.accUser.map (·.1) = s2.accUser.map (·.1)
 
-theorem accept_commits {K : Ik} {s : S} {p t : Nat} {u : Tokens.Uuid} {i : Inv} (hd : s.dis = [])
-    (hf : s.invs.find? (hit K p t) = some i) : ∃ o uid, accept K s p t u = commit K s p t i o uid := by
+theorem accept_commits {K : Ik} {s : S} {p t : Nat} {u : Tokens.Uuid} {pw : Option Otp.Pw} {i : Inv} (hd : s.dis = [])
+    (hf : s.invs.find? (hit K p t) = some i) : ∃ o uid, accept K s p t u pw = commit K s p t i o uid := by
   unfold accept
   rw [hf]
   dsimp only
@@ -707,8 +970,7 @@ theorem accept_commits {K : Ik} {s : S} {p t : Nat} {u : Tokens.Uuid} {i : Inv} 
   · exact ⟨_, _, rfl⟩
   · split_ifs with h1 h2
     · simp [hd] at h1
-    · exact ⟨_, _, rfl⟩
-    · exact ⟨_, _, rfl⟩
+    all_goals exact ⟨_, _, rfl⟩
 
 theorem any_user {l1 l2 : List (Nat × Tokens.Uuid)} (h : l1.map (·.1) = l2.map (·.1)) (k : Nat) :
     l1.any (fun a => decide (a.1 = k)) = l2.any (fun a => decide (a.1 = k)) := by
@@ -716,18 +978,19 @@ theorem any_user {l1 l2 : List (Nat × Tokens.Uuid)} (h : l1.map (·.1) = l2.map
     intro l; rw [List.any_map]; rfl
   rw [e1 l1, e1 l2, h]
 
-theorem accept_ag {K : Ik} {s1 s2 : S} (hg : Ag s1 s2) (p t : Nat) (u : Tokens.Uuid) :
-    (accept K s1 p t u).2 = (accept K s2 p t u).2 ∧ Ag (accept K s1 p t u).1 (accept K s2 p t u).1 := by
+theorem accept_ag {K : Ik} {s1 s2 : S} (hg : Ag s1 s2) (p t : Nat) (u : Tokens.Uuid)
+    (pw : Option Otp.Pw) :
+    (accept K s1 p t u pw).2 = (accept K s2 p t u pw).2 ∧ Ag (accept K s1 p t u pw).1 (accept K s2 p t u pw).1 := by
   obtain ⟨hi, hm, hd1, hd2, hu⟩ := hg
   rcases hf : s1.invs.find? (hit K p t) with _ | i
   · have hf2 : s2.invs.find? (hit K p t) = none := hi ▸ hf
-    have e1 : accept K s1 p t u = (s1, badAns K s1 p t) := by unfold accept; rw [hf]
-    have e2 : accept K s2 p t u = (s2, badAns K s2 p t) := by unfold accept; rw [hf2]
+    have e1 : accept K s1 p t u pw = (s1, badAns K s1 p t) := by unfold accept; rw [hf]
+    have e2 : accept K s2 p t u pw = (s2, badAns K s2 p t) := by unfold accept; rw [hf2]
     rw [e1, e2]
     exact ⟨by simp [badAns, hi], hi, hm, hd1, hd2, hu⟩
   · have hf2 : s2.invs.find? (hit K p t) = some i := hi ▸ hf
-    obtain ⟨o1, u1, e1⟩ := accept_commits (u := u) hd1 hf
-    obtain ⟨o2, u2, e2⟩ := accept_commits (u := u) hd2 hf2
+    obtain ⟨o1, u1, e1⟩ := accept_commits (u := u) (pw := pw) hd1 hf
+    obtain ⟨o2, u2, e2⟩ := accept_commits (u := u) (pw := pw) hd2 hf2
     rw [e1, e2]
     refine ⟨rfl, ?_⟩
     simp only [Ag, commit, hi, hm, hd1, hd2, List.map_cons, hu, and_self]
@@ -736,12 +999,17 @@ theorem accept_ag {K : Ik} {s1 s2 : S} (hg : Ag s1 s2) (p t : Nat) (u : Tokens.U
 request is answered the same (a known verified address, a known unverified one and an unknown one are one answer; no answer
 shows a user id), and the stores still agree. At accept a disabled user is the
 decided carve-out (`disabled_answer_differs`); at create there is none (`knownAddr = false`). -/
-theorem step_ag {K : Ik} (hk : K.knownAddr = false) {s1 s2 : S} (hg : Ag s1 s2) (r : Req) :
+theorem step_ag {K : Ik} (hk : K.knownAddr = false) (hl : K.pwLate = false) {s1 s2 : S} (hg : Ag s1 s2) (r : Req) :
     (step K s1 r).2 = (step K s2 r).2 ∧ Ag (step K s1 r).1 (step K s2 r).1 := by
   obtain ⟨hi, hm, hd1, hd2, hu⟩ := hg
   have hcut : cut K s1 = cut K s2 := funext fun j => by simp only [cut, any_user hu]
   cases r with
-  | accept p t u => exact accept_ag ⟨hi, hm, hd1, hd2, hu⟩ p t u
+  | accept p t u pw =>
+    have hb : badPw K s1 p t pw = badPw K s2 p t pw := by simp [badPw, hl]
+    simp only [step, hb]
+    split
+    · exact ⟨rfl, hi, hm, hd1, hd2, hu⟩
+    · exact accept_ag ⟨hi, hm, hd1, hd2, hu⟩ p t u pw
   | create id e t ttl =>
     simp only [step, hk, Bool.false_and, Bool.or_false, hi]
     split <;> simp [Ag, hi, hm, hd1, hd2, hu]
@@ -763,12 +1031,12 @@ theorem step_ag {K : Ik} (hk : K.knownAddr = false) {s1 s2 : S} (hg : Ag s1 s2) 
     simp only [step, deliver, hm]
     split <;> simp [Ag, hi, hm, hd1, hd2, hu]
 
-theorem answer_independent_run {K : Ik} (hk : K.knownAddr = false) :
+theorem answer_independent_run {K : Ik} (hk : K.knownAddr = false) (hl : K.pwLate = false) :
     ∀ (es : List Req) (s1 s2 : S), Ag s1 s2 → outs K s1 es = outs K s2 es
   | [], _, _, _ => rfl
   | r :: es, s1, s2, hg => by
-    simp only [outs, (step_ag hk hg r).1]
-    rw [answer_independent_run hk es _ _ (step_ag hk hg r).2]
+    simp only [outs, (step_ag hk hl hg r).1]
+    rw [answer_independent_run hk hl es _ _ (step_ag hk hl hg r).2]
 
 /-! ## invite_token_handler_only: two runs that differ only in the drawn tokens answer the same -/
 
@@ -777,7 +1045,7 @@ def drawn : Req → List Nat
   | _ => []
 
 def presented : Req → List Nat
-  | .accept p _ _ => [p]
+  | .accept p _ _ _ => [p]
   | _ => []
 
 /-- A request with the engine's drawn token blanked. -/
@@ -884,20 +1152,21 @@ theorem hit_tw {K : Ik} (hH : Function.Injective K.H) {D1 D2 : List Nat} {a b : 
 
 theorem accept_tw {K : Ik} (hH : Function.Injective K.H) (hn : K.nullHash = true) (hu : K.uniform = true)
     {D1 D2 : List Nat} {s1 s2 : S} (hw : Tw K D1 D2 s1 s2) {p t : Nat} {u : Tokens.Uuid}
-    (hf : ∀ d ∈ D1 ++ D2, p ≠ d) :
-    (accept K s1 p t u).2 = (accept K s2 p t u).2 ∧ Tw K D1 D2 (accept K s1 p t u).1 (accept K s2 p t u).1 := by
+    {pw : Option Otp.Pw} (hf : ∀ d ∈ D1 ++ D2, p ≠ d) :
+    (accept K s1 p t u pw).2 = (accept K s2 p t u pw).2 ∧
+      Tw K D1 D2 (accept K s1 p t u pw).1 (accept K s2 p t u pw).1 := by
   rcases fa2_find (R := TwI K D1 D2) (f := hit K p t) (g := hit K p t) (fun a b h => hit_tw hH h t hf) hw.inv with
     ⟨hf1, hf2⟩ | ⟨a, b, hfa, hfb, hab⟩
-  · have e1 : accept K s1 p t u = (s1, badAns K s1 p t) := by unfold accept; rw [hf1]
-    have e2 : accept K s2 p t u = (s2, badAns K s2 p t) := by unfold accept; rw [hf2]
+  · have e1 : accept K s1 p t u pw = (s1, badAns K s1 p t) := by unfold accept; rw [hf1]
+    have e2 : accept K s2 p t u pw = (s2, badAns K s2 p t) := by unfold accept; rw [hf2]
     rw [e1, e2]
     exact ⟨by simp [badAns, hu], hw⟩
   · rw [accept_eq hfa, accept_eq hfb]
     obtain ⟨⟨hid, hem, _, _, _⟩, _⟩ := twI_iff.1 hab
-    have e : userStep K s1 t a u = userStep K s2 t b u := by
+    have e : userStep K s1 t a u pw = userStep K s2 t b u pw := by
       simp only [userStep, hw.o, hw.dis, hem]
     rw [e]
-    cases userStep K s2 t b u with
+    cases userStep K s2 t b u pw with
     | none =>
       exact ⟨by simp [badAns, hu], hw⟩
     | some r =>
@@ -997,7 +1266,7 @@ theorem create_tw {K : Ik} {D1 D2 : List Nat} {s1 s2 : S} (hw : Tw K D1 D2 s1 s2
 /-- One step of two twin stores, on requests that differ only in the drawn tokens, no presented token being a drawn
 one: the same answer, and the stores are still twins. -/
 theorem step_tw {K : Ik} (hH : Function.Injective K.H) (hn : K.nullHash = true) (hu : K.uniform = true)
-    (hcut : K.cutHash = true) (hecho : K.echoSend = false) {D1 D2 : List Nat} {s1 s2 : S}
+    (hl : K.pwLate = false) (hcut : K.cutHash = true) (hecho : K.echoSend = false) {D1 D2 : List Nat} {s1 s2 : S}
     (hw : Tw K D1 D2 s1 s2) {r1 r2 : Req} (hb : bareR r1 = bareR r2) (hd1 : ∀ d ∈ drawn r1, d ∈ D1)
     (hd2 : ∀ d ∈ drawn r2, d ∈ D2) (hf : ∀ p ∈ presented r1 ++ presented r2, ∀ d ∈ D1 ++ D2, p ≠ d) :
     (step K s1 r1).2 = (step K s2 r2).2 ∧ Tw K D1 D2 (step K s1 r1).1 (step K s2 r2).1 := by
@@ -1021,10 +1290,14 @@ theorem step_tw {K : Ik} (hH : Function.Injective K.H) (hn : K.nullHash = true) 
     cases r2 <;> simp [bareR] at hb
     subst hb
     exact move_tw hn hw id .expired
-  | accept p t u =>
+  | accept p t u pw =>
     cases r2 <;> simp [bareR] at hb
-    obtain ⟨rfl, rfl, rfl⟩ := hb
-    exact accept_tw hH hn hu hw (fun d hd => hf p (by simp [presented]) d hd)
+    obtain ⟨rfl, rfl, rfl, rfl⟩ := hb
+    have hb' : badPw K s1 p t pw = badPw K s2 p t pw := by simp [badPw, hl]
+    simp only [step, hb']
+    split
+    · exact ⟨rfl, hw⟩
+    · exact accept_tw hH hn hu hw (fun d hd => hf p (by simp [presented]) d hd)
   | get id =>
     cases r2 <;> simp [bareR] at hb
     subst hb
@@ -1038,7 +1311,7 @@ theorem step_tw {K : Ik} (hH : Function.Injective K.H) (hn : K.nullHash = true) 
     exact deliver_tw hw id
 
 theorem tw_run {K : Ik} (hH : Function.Injective K.H) (hn : K.nullHash = true) (hu : K.uniform = true)
-    (hcut : K.cutHash = true) (hecho : K.echoSend = false) {D1 D2 : List Nat} :
+    (hl : K.pwLate = false) (hcut : K.cutHash = true) (hecho : K.echoSend = false) {D1 D2 : List Nat} :
     ∀ (es1 es2 : List Req) (s1 s2 : S), Tw K D1 D2 s1 s2 → es1.map bareR = es2.map bareR →
       (∀ r ∈ es1, ∀ d ∈ drawn r, d ∈ D1) → (∀ r ∈ es2, ∀ d ∈ drawn r, d ∈ D2) →
       (∀ r ∈ es1 ++ es2, ∀ p ∈ presented r, ∀ d ∈ D1 ++ D2, p ≠ d) → outs K s1 es1 = outs K s2 es2
@@ -1047,13 +1320,13 @@ theorem tw_run {K : Ik} (hH : Function.Injective K.H) (hn : K.nullHash = true) (
   | _ :: _, [], _, _, _, hb, _, _, _ => by simp at hb
   | r1 :: es1, r2 :: es2, s1, s2, hw, hb, hd1, hd2, hf => by
     simp only [List.map_cons, List.cons.injEq] at hb
-    have hs := step_tw hH hn hu hcut hecho hw hb.1 (hd1 r1 (by simp)) (hd2 r2 (by simp))
+    have hs := step_tw hH hn hu hl hcut hecho hw hb.1 (hd1 r1 (by simp)) (hd2 r2 (by simp))
       (fun p hp => by
         rcases List.mem_append.1 hp with h | h
         · exact hf r1 (by simp) p h
         · exact hf r2 (by simp) p h)
     simp only [outs]
-    rw [hs.1, tw_run hH hn hu hcut hecho es1 es2 _ _ hs.2 hb.2 (fun r hr => hd1 r (List.mem_cons_of_mem _ hr))
+    rw [hs.1, tw_run hH hn hu hl hcut hecho es1 es2 _ _ hs.2 hb.2 (fun r hr => hd1 r (List.mem_cons_of_mem _ hr))
       (fun r hr => hd2 r (List.mem_cons_of_mem _ hr))
       (fun r hr p hp d hd => hf r (by
         rcases List.mem_append.1 hr with h | h
@@ -1064,11 +1337,11 @@ theorem tw_run {K : Ik} (hH : Function.Injective K.H) (hn : K.nullHash = true) (
 presented token being a drawn one, give the same answers at every step. Only `handed`, the mail handler's delivery,
 shows the token (`handler_witness`). -/
 theorem token_ni {K : Ik} (hH : Function.Injective K.H) (hn : K.nullHash = true) (hu : K.uniform = true)
-    (hcut : K.cutHash = true) (hecho : K.echoSend = false) (s : S) {es1 es2 : List Req}
+    (hl : K.pwLate = false) (hcut : K.cutHash = true) (hecho : K.echoSend = false) (s : S) {es1 es2 : List Req}
     (hb : es1.map bareR = es2.map bareR)
     (hf : ∀ r ∈ es1 ++ es2, ∀ p ∈ presented r, ∀ d ∈ es1.flatMap drawn ++ es2.flatMap drawn, p ≠ d) :
     outs K s es1 = outs K s es2 :=
-  tw_run hH hn hu hcut hecho es1 es2 s s
+  tw_run hH hn hu hl hcut hecho es1 es2 s s
     ⟨rfl, List.forall₂_same.2 (fun x _ => twI_refl x), List.forall₂_same.2 (fun x _ => ⟨rfl, rfl⟩), rfl, rfl, rfl, rfl⟩
     hb (fun r hr d hd => List.mem_flatMap.2 ⟨r, hr, hd⟩) (fun r hr d hd => List.mem_flatMap.2 ⟨r, hr, hd⟩) hf
 
@@ -1164,6 +1437,76 @@ theorem known_address_leaks :
         (step { K0 with knownAddr := true } sKV (.create 2 ea 0 10)).2 ∧
       (step K0 S0 (.create 2 ea 0 10)).2 = (step K0 sKV (.create 2 ea 0 10)).2 := by decide
 
+/-- Witness of the three cases with one password: a new address gets it; an unproved one loses the password somebody signed
+it up with and gets it; a verified one keeps its own. The three answers are one. -/
+theorem password_witness :
+    (run K0 sI [.accept 7 5 u1 (some ['n'])]).o.users = [⟨u1, ea, true, some (['n'], 0)⟩] ∧
+      ((run K0 sKU [.accept 7 5 u1 (some ['n'])]).o.users.map fun x => (x.id, x.verified, x.pw.map (·.1))) =
+        [(u2, true, some ['n'])] ∧
+      (run K0 sKV [.accept 7 5 u1 (some ['n'])]).o.users = [mkU true] ∧
+      outs K0 sI [.accept 7 5 u1 (some ['n'])] = outs K0 sKU [.accept 7 5 u1 (some ['n'])] ∧
+      outs K0 sI [.accept 7 5 u1 (some ['n'])] = outs K0 sKV [.accept 7 5 u1 (some ['n'])] := by decide
+
+/-- Control of `verified_account_kept` (`pwAlways`): an accept that writes its password on any account makes a mailed
+invitation, good for days, a password reset. -/
+theorem password_always_resets :
+    (run { K0 with pwAlways := true } sKV [.accept 7 5 u1 (some ['n'])]).o.users.map (·.pw) = [some (['n'], 0)] ∧
+      (run K0 sKV [.accept 7 5 u1 (some ['n'])]).o.users.map (·.pw) = [some (['p'], 0)] := by decide
+
+/-- Passwords of one letter are refused. -/
+def Kp : Ik := { K0 with okPw := fun q => decide (1 < q.length) }
+
+/-- Control of `step_ag` and `bad_password_refused_first` (`pwLate`): a policy that is asked only where the password would
+be written tells a verified address (204) from an unknown one (422), and a live token from a dead one. The design answers
+422 to all. -/
+theorem late_policy_leaks :
+    let Kl : Ik := { Kp with pwLate := true }
+    let r : Req := .accept 7 5 u1 (some ['n'])
+    (step Kl sI r).2 ≠ (step Kl sKV r).2 ∧ (step Kl sI r).2 ≠ (step Kl S0 r).2 ∧
+      (step Kp sI r).2 = (step Kp sKV r).2 ∧ (step Kp sI r).2 = (step Kp S0 r).2 := by decide
+
+/-- An accept below SERIALIZABLE: it reads the user at its snapshot `s0` and writes into the later store `s` (the lookup of
+the invitation is judged again on the row it writes). -/
+def staleAccept (K : Ik) (s0 s : S) (p t : Nat) (pw : Option Otp.Pw) : S :=
+  match s.invs.find? (hit K p t) with
+  | none => s
+  | some i => match Otp.userByEmail s0.o i.email with
+    | none => s
+    | some x => if x.verified then (commit K s p t i s.o x.id).1
+      else (commit K s p t i (givePw (proofClear K.k s.o t x.id i.email) x.id pw) x.id).1
+
+/-- Two invitations to one unproved address, tokens 7 and 8. -/
+def sTwo : S := { run K0 S0 [.create 1 ea 0 10, .send 1 7, .create 2 ea 0 10, .send 2 8] with
+  o := { Otp.s0 with users := [mkU false] } }
+
+/-- Control of the isolation: two accepts of two invitations to one address race. With the user read before the other's
+commit the second password replaces the first, on an account verified by then; in either serial order the first accept's
+password stays. -/
+theorem stale_accept_overwrites :
+    let s1 := (step K0 sTwo (.accept 7 5 u1 (some ['n']))).1
+    s1.o.users.map (fun x => (x.verified, x.pw.map (·.1))) = [(true, some ['n'])] ∧
+      (staleAccept K0 sTwo s1 8 5 (some ['m'])).o.users.map (·.pw.map (·.1)) = [some ['m']] ∧
+      staleAccept K0 s1 s1 8 5 (some ['m']) = (step K0 s1 (.accept 8 5 u1 (some ['m']))).1 ∧
+      (step K0 s1 (.accept 8 5 u1 (some ['m']))).1.o = s1.o := by
+  refine ⟨by decide, by decide, by rfl, by decide⟩
+
+/-- Control of `account_changes_only_with_accept`: accept in one transaction, password in a second. A crash between them
+spends the token and stores no password, and the person cannot try again; and a reset between them (`Otp`'s, by the
+person's own code) is overwritten: the account was verified, with a password of its own. -/
+theorem split_password_breaks :
+    let s1 := (step K0 sI (.accept 7 5 u1)).1
+    s1.o.users.map (·.pw) = [none] ∧ (step K0 s1 (.accept 7 6 u1 (some ['n']))).2.status = 401 ∧
+      let o2 := Otp.onWin Otp.k0 s1.o 6 u1 .reset ea false ['r'] [] []
+      o2.users.map (fun x => (x.verified, x.pw.map (·.1))) = [(true, some ['r'])] ∧
+        (givePw o2 u1 (some ['n'])).users.map (·.pw.map (·.1)) = [some ['n']] := by decide
+
+/-- Non-vacuity of `second_accept_writes_nothing` and `verified_account_kept`: their hypotheses hold of the stores above. -/
+theorem password_hypotheses_met :
+    (step K0 sI (.accept 7 5 u1 (some ['n']))).2.status = 204 ∧
+      (∀ a ∈ sI.invs, ∀ b ∈ sI.invs, a.hash = some (K0.H 7) → b.hash = some (K0.H 7) → a = b) ∧
+      (step K0 (step K0 sI (.accept 7 5 u1 (some ['n']))).1 (.accept 7 5 u2 (some ['m']))).2.status = 401 ∧
+      (sKV.o.users.map (·.id) ++ [Req.accept 7 5 u1 (some ['n'])].flatMap newIds).Nodup := by decide
+
 /-- Witness of `token_ni`: two runs whose tokens differ (7, 8) answer the same at every step; the mail handler's
 deliveries differ; the presented tokens are not drawn ones. -/
 def wa : List Req := [.create 1 ea 0 10, .send 1 7, .get 1, .accept 5 3 u1, .deliver 1]
@@ -1177,7 +1520,7 @@ theorem handler_witness :
 theorem token_ni_K0 (es1 es2 : List Req) (hb : es1.map bareR = es2.map bareR)
     (hf : ∀ r ∈ es1 ++ es2, ∀ p ∈ presented r, ∀ d ∈ es1.flatMap drawn ++ es2.flatMap drawn, p ≠ d) :
     outs K0 S0 es1 = outs K0 S0 es2 :=
-  token_ni (K := K0) Function.injective_id rfl rfl rfl rfl S0 hb hf
+  token_ni (K := K0) Function.injective_id rfl rfl rfl rfl rfl S0 hb hf
 
 /-- Controls of `token_ni`: the send's answer shows the token (an inviter sees it); a read shows the hash. -/
 theorem echo_send_leaks :
