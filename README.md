@@ -14,7 +14,7 @@ the table does not name.
 | Scopes, grants and principals | `Scopes`, `ScopeCheck`, `ScopeRefusal`, `Actions`, `Controls`, `Grants`, `Approval`, `ApprovalRequest`, `Kinds`, `Delegation`, `Anonymous`, `Public`, `Audience`, `OverridePaths`, `OwnLists`, `Writable`, `Contains`, `Pages`, `PageLogin` |
 | Decision tables and conditions | `Tables`, `Sources`, `Records`, `Conditions`, `Cond3`, `Decisions`, `CountRow`, `Engine`, `Path`, `Builtins`, `Intersects`, `SetTheory`, `ValueBounds`, `ValueOut` |
 | Modules and handlers | `ModuleWrite`, `OnlyEffect`, `ConfirmFact`, `HookSetEdit` |
-| Identity and OAuth | `Tokens`, `RefreshLimits`, `Otp`, `Throttle`, `SigningKeys`, `Mfa`, `StepUp`, `Session`, `SessionRecord`, `SessionAsk`, `IdentityPredicates`, `IdentityWrites`, `Offboard`, `Invite`, `Accounts`, `CredTx`, `Passkey`, `Logout`, `OAuth`, `OAuthSpec`, `OidcScope`, `Chunks` |
+| Identity and OAuth | `Tokens`, `RefreshLimits`, `Otp`, `Throttle`, `SigningKeys`, `Mfa`, `ResetFactors`, `StepUp`, `Session`, `SessionRecord`, `SessionAsk`, `IdentityPredicates`, `IdentityWrites`, `Offboard`, `Invite`, `Accounts`, `CredTx`, `Passkey`, `Logout`, `OAuth`, `OAuthSpec`, `OidcScope`, `Chunks` |
 | Outbox, runner and flow | `Outbox`, `OutboxRows`, `Runner`, `Instances`, `Agents`, `Flow`, `FlowAuthority`, `Schedule`, `FlowTry`, `FlowSettle`, `FlowMoves`, `FlowMoves2`, `FlowSteps`, `FlowExpect`, `FlowTrigger`, `FlowWait`, `FlowDecide`, `FlowEach`, `FlowMask`, `FlowAt` |
 | Settings | `Settings`, `SettingsApproval`, `Narrowing` |
 | Files and JSON | `Files`, `Json` |
