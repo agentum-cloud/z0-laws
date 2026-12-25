@@ -61,6 +61,17 @@ Laws.
 * `check_domains_cover`: if two versions differ on some request, they differ on one whose scopes are the catalogue's
   plus one `other`, whose chain is the document's ids and the writers plus `other`, with the same id, kind and token
   (kind and token are left as they are: their closed domains are the World's, not proved here).
+* `$actor.owner` (`owner`, on field `ownerF`; `asked` is the request with it). `owner_exact`: TRUE exactly when the
+  actor's id is in the owner set in force, FALSE for a caller with no actor, UNKNOWN only when there is an actor and the
+  set cannot be read; the actor is asked, never its chain, as for `$actor.id`. `owner_unread_changes_nothing`: a table
+  that does not read it answers as before. `owner_row_follows_the_set`: an allow row on it is the row that names the ids
+  of the set in force, whatever that set is, so a hand-over edits no table. `owner_unreadable_closed`.
+  `handover_moves_the_owner`: after a new declaration the set is the new one, through any requests and any older
+  declaration made again. An open approval request does not outlive a declaration that acts
+  (`ApprovalRequest.declare_voids_requests`); a version is a record that nothing judges until it is put in force, by the
+  rows of that day. Witnesses `handover_story`, `owner_in_person`, `owner_hypotheses_met`. Controls:
+  `copied_owner_outlives_handover`, `named_owner_outlives_handover`, `chain_makes_every_flow_an_owner`,
+  `visitor_is_no_owner`.
 
 Templates (a record column is a bare name, a request source carries `$`):
 ```json
@@ -131,7 +142,20 @@ The world the Go must make true:
 * no request carries the kind `system`: a handler's write-back is `service` with an empty actor;
 * the trial row is `{"$actor.present":{"eq":false},"$request.anonymous":{"eq":false},"$request.kind":{"ne":"service"}}`,
   written by `z0 init`'s dev mode (`dev_no_login`); golden: today's `Owned` with `devNoLogin`;
-* one owner: the token kind and scopes are set only by the issuer (Kinds World); a request cannot set them.
+* one owner: the token kind and scopes are set only by the issuer (Kinds World); a request cannot set them;
+* `$actor.owner` (each a test): a bool that every table may read, in a row and in an input, and no body or token sets; its
+  value is whether the actor's id is, as the same text `$actor.id` compares, in the ids of the newest declaration, the row
+  the last-owner rule reads; no declaration is the empty set, FALSE; no actor is FALSE with no read;
+* it is read when the request is judged, in the transaction or snapshot of the judge, and only for a table that reads it:
+  a write's read is SERIALIZABLE, so a hand-over that commits between the judge and the commit aborts one of the two; never
+  a value kept in the process, in the plan kept by the content of its table, in a memo that outlives its snapshot, in a
+  token or in a run's record (`copied_owner_outlives_handover`);
+* a failed read is the transaction's error, and a set that cannot be parsed is NULL: neither is FALSE, which would pass a
+  row that denies owners (`owner_unreadable_closed`, `visitor_is_no_owner`);
+* an agent that acts for an owner is TRUE, as `$actor.id` is the owner's; a flow's run, a service and a handler are FALSE
+  unless their own id is declared; a row that wants the owner in person adds the direct row (`owner_in_person`);
+* after a hand-over, with no table written: the old owner's next request, its agent's, and the ones of a session opened
+  before are judged without it, the new owner's with it; an old release that starts again changes nothing.
 -/
 
 namespace Z0laws.Sources
@@ -1132,5 +1156,267 @@ theorem ex_cover :
         (lower revealKeys (rqR sGet) (scp (some [sReadonly]))) (setting true) ∧
     proj revealKeys [] (.str 99) (scp (some [sReadonly])) = scp (some [.str 99]) := by
   decide
+
+/-! ## `$actor.owner`: the actor is in the owner set in force -/
+
+def ownerF : Fld := 17
+/-- `$actor.owner`: judged once in Go for each request, never sent to SQL. -/
+def ownerCol : Col := ⟨.req, ownerF⟩
+
+/-- The value of `$actor.owner` on the owner set the request's transaction read (`none`: it could not be read): FALSE with
+no actor, whatever the set; UNKNOWN with an actor and no set; else whether the ACTOR's id is in it. The chain is not
+asked, as for `$actor.id`. -/
+def owner (O : Option (List V)) (p : Prin) : Option V :=
+  match p.id with
+  | none => some (bv false)
+  | some a => O.map fun l => bv (decide (a ∈ l))
+
+/-- A request with the fact `v` on `$actor.owner`. -/
+def factOn (v : Option V) (q : Req) : Req := { q with f := fun i => if i = ownerF then v else q.f i }
+
+/-- The request Go judges, `$actor.owner` included. -/
+def asked (O : Option (List V)) (keys : List (SetSrc × V)) (base : Req) (p : Prin) : Req :=
+  factOn (owner O p) (lower keys base p)
+
+/-- The cell is on `$actor.owner`. -/
+def readsOwner (x : Col × Cell) : Bool := decide (x.1.src = .req) && decide (x.1.f = ownerF)
+
+/-- Rule: "`$actor.owner` is TRUE exactly when the actor is in the owner set in force": TRUE and FALSE as the set, both
+UNKNOWN only when an actor asks and the set cannot be read; with no actor FALSE, never UNKNOWN. It is the actor that is
+asked, by its id: two principals of one id have one value, whatever their chain, kind, scopes and token, so an agent that
+acts for an owner (`{actor: the owner, via: the agent}`) reads TRUE, and a flow's run, whose actor is the flow, FALSE. -/
+theorem owner_exact (O : Option (List V)) (keys : List (SetSrc × V)) (base : Req) (p : Prin) (me : Option V) :
+    (h3 me hasC ((asked O keys base p).f ownerF) = some true ↔ ∃ a l, p.id = some a ∧ O = some l ∧ a ∈ l) ∧
+    (h3 me lacksC ((asked O keys base p).f ownerF) = some true ↔ p.id = none ∨ ∃ a l, p.id = some a ∧ O = some l ∧ a ∉ l) ∧
+    ((asked O keys base p).f ownerF = none ↔ p.id ≠ none ∧ O = none) ∧
+    ∀ p', p'.id = p.id → owner O p' = owner O p := by
+  refine ⟨?_, ?_, ?_, fun p' h => by simp [owner, h]⟩ <;>
+    simp only [asked, factOn, ite_true, owner] <;> cases p.id <;> cases O <;> simp [h3, hasC, lacksC, tval, bv]
+
+/-- Every request part but `$actor.owner` is as it was. -/
+theorem col_factOn (cat : Cat) (ex : Ex) (q : Req) (v : Option V) (r : Rec) {x : Col × Cell} (h : readsOwner x = false) :
+    colHolds cat ex (factOn v q) r x = colHolds cat ex q r x ∧ colFires cat ex (factOn v q) r x = colFires cat ex q r x := by
+  obtain ⟨⟨s, f⟩, c⟩ := x
+  have hme : (factOn v q).me = q.me := by simp [factOn, Req.me, actorF, ownerF]
+  cases s with
+  | req =>
+    have hf : f ≠ ownerF := by intro hf; subst hf; simp [readsOwner] at h
+    have : (factOn v q).f f = q.f f := by simp [factOn, hf]
+    simp only [colHolds, colFires, reqCell, reqFires, this, hme]
+    exact ⟨by rfl, by rfl⟩
+  | own => simp only [colHolds, colFires, hme]; exact ⟨trivial, trivial⟩
+  | ex => exact ⟨rfl, rfl⟩
+
+/-- Rule: "it is a fact and grants nothing by itself": where no row reads `$actor.owner`, no answer depends on it: not on
+the owner set, not on whether it could be read, not on the source being there at all. -/
+theorem owner_unread_changes_nothing (cat : Cat) (T : List Table) (res : Res) (ex : Ex) (q : Req) (v : Option V) (r : Rec)
+    (h : ∀ t ∈ T, ∀ x ∈ t.rows, ∀ c ∈ x.cells, readsOwner c = false) :
+    ans {} cat T res ex (factOn v q) r = ans {} cat T res ex q r := by
+  apply Bool.eq_iff_iff.2
+  rw [ans_iff, ans_iff]
+  refine and_congr Iff.rfl (and_congr ?_ (not_congr ?_)) <;> refine exists_congr fun t => and_congr_right fun ht => ?_
+  · refine and_congr Iff.rfl (and_congr Iff.rfl (exists_congr fun x => and_congr_right fun hx => ?_))
+    exact and_congr Iff.rfl (and_congr Iff.rfl (and_congr Iff.rfl (forall₂_congr fun c hc => by
+      rw [(col_factOn cat ex q v r (h t ht x hx c hc)).1])))
+  · refine and_congr Iff.rfl (and_congr Iff.rfl (and_congr Iff.rfl (exists_congr fun x => and_congr_right fun hx => ?_)))
+    exact and_congr Iff.rfl (and_congr Iff.rfl (and_congr Iff.rfl (forall₂_congr fun c hc => by
+      rw [(col_factOn cat ex q v r (h t ht x hx c hc)).2])))
+
+/-- The row with its owner cells written as the ids of `l`, the form of core's own first tables. -/
+def nameCell (l : List V) (x : Col × Cell) : Col × Cell := if readsOwner x then (cWho, .isIn l) else x
+def nameRow (l : List V) (x : Row) : Row := { x with cells := x.cells.map (nameCell l) }
+def nameT (l : List V) (t : Table) : Table := { t with rows := t.rows.map (nameRow l) }
+
+/-- Rule: "a hand-over needs no edit of a table": on the set in force `l`, a table whose allow rows say `$actor.owner eq
+true` answers every request as the table that names the ids of `l` in their place. So one table, never edited, is after
+each hand-over the table somebody would have had to write. The catalogue takes both tables, and gives `$actor.owner` and
+`$actor.id` no closed domain. -/
+theorem owner_row_follows_the_set (cat : Cat) (T : List Table) (res : Res) (ex : Ex) (l : List V)
+    (keys : List (SetSrc × V)) (base : Req) (p : Prin) (r : Rec) (hv : valid {} cat T res = valid {} cat (T.map (nameT l)) res)
+    (h : ∀ t ∈ T, ∀ x ∈ t.rows, ∀ c ∈ x.cells, readsOwner c = true → x.eff = .allow ∧ c.2 = hasC) :
+    ans {} cat T res ex (asked (some l) keys base p) r = ans {} cat (T.map (nameT l)) res ex (lower keys base p) r := by
+  have cell : ∀ c : Col × Cell, (readsOwner c = true → c.2 = hasC) →
+      colHolds cat ex (asked (some l) keys base p) r c = colHolds cat ex (lower keys base p) r (nameCell l c) := by
+    intro c hc
+    cases hr : readsOwner c
+    · simp only [nameCell, hr, Bool.false_eq_true, ite_false]
+      exact (col_factOn cat ex _ _ r hr).1
+    · obtain ⟨⟨s, f⟩, ce⟩ := c
+      have h2 : ce = hasC := hc hr
+      have h1 : s = .req ∧ f = ownerF := by simpa [readsOwner] using hr
+      obtain ⟨rfl, rfl⟩ := h1
+      subst h2
+      have hn : nameCell l (⟨.req, ownerF⟩, hasC) = (cWho, .isIn l) := by simp [nameCell, readsOwner]
+      rw [hn]
+      have h1 : (asked (some l) keys base p).f ownerF = owner (some l) p := by simp [asked, factOn]
+      have h2 : (lower keys base p).f 2 = p.id := lower_me keys base p
+      simp only [colHolds, cWho, reqCell, h1, h2, hasC, expand, reduceCtorEq, ite_false]
+      cases hp : p.id <;> simp [owner, hp, holds, tval, bv]
+  apply Bool.eq_iff_iff.2
+  rw [ans_iff, ans_iff, hv]
+  refine and_congr Iff.rfl (and_congr ?_ (not_congr ?_))
+  · simp only [List.mem_map, exists_exists_and_eq_and]
+    refine exists_congr fun t => and_congr_right fun ht => and_congr Iff.rfl (and_congr Iff.rfl ?_)
+    simp only [nameT, List.mem_map, exists_exists_and_eq_and]
+    refine exists_congr fun x => and_congr_right fun hx => and_congr Iff.rfl (and_congr Iff.rfl (and_congr Iff.rfl ?_))
+    simp only [nameRow, List.mem_map, forall_exists_index, and_imp, forall_apply_eq_imp_iff₂]
+    exact forall₂_congr fun c hc => by rw [cell c fun hr => (h t ht x hx c hc hr).2]
+  · simp only [List.mem_map, exists_exists_and_eq_and]
+    refine exists_congr fun t => and_congr_right fun ht => and_congr Iff.rfl (and_congr Iff.rfl (and_congr Iff.rfl ?_))
+    simp only [nameT, List.mem_map, exists_exists_and_eq_and]
+    refine exists_congr fun x => and_congr_right fun hx => and_congr_right fun he => ?_
+    refine and_congr Iff.rfl (and_congr Iff.rfl ?_)
+    simp only [nameRow, List.mem_map, forall_exists_index, and_imp, forall_apply_eq_imp_iff₂]
+    refine forall₂_congr fun c hc => ?_
+    have hr : readsOwner c = false := by
+      cases hr : readsOwner c
+      · rfl
+      · rw [(h t ht x hx c hc hr).1] at he; cases he
+    simp only [nameCell, hr, Bool.false_eq_true, ite_false]
+    rw [asked, (col_factOn cat ex _ _ r hr).2]
+
+/-- Rule: "a set that cannot be read is undetermined, so closed": with an actor and no set, an allow cell on
+`$actor.owner` holds for nobody and a deny cell on it fires. A visitor is answered without the set. -/
+theorem owner_unreadable_closed (cat : Cat) (ex : Ex) (keys : List (SetSrc × V)) (base : Req) (p : Prin) (r : Rec) (c : Cell)
+    (hc : c = hasC ∨ c = lacksC) (hp : p.id ≠ none) :
+    colHolds cat ex (asked none keys base p) r (ownerCol, c) = false ∧
+      colFires cat ex (asked none keys base p) r (ownerCol, c) = true := by
+  have hn : (asked none keys base p).f ownerF = none := (owner_exact none keys base p none).2.2.1.2 ⟨hp, rfl⟩
+  rcases hc with rfl | rfl <;>
+    simp [colHolds, colFires, ownerCol, reqCell, reqFires, hn, hasC, lacksC, expand, holds, fires3, h3, tval]
+
+/-! ### The hand-over -/
+
+/-- The declarations in order, the declared addresses and the ids they resolved to; `snap`, a copy of the set taken at some
+start, compile or sign-in (read only by the control `fresh = false`); the answers given. -/
+structure OwS where
+  rows : List (List V × List V)
+  snap : List V
+  out : List Bool
+
+/-- The owner set in force: the ids of the last declaration; none was made: the known empty set. -/
+def inForce (s : OwS) : List V := (s.rows.getLast?.map (·.2)).getD []
+
+inductive OwE
+  /-- The start's declaration (`Kinds.declare_once`): a set declared before changes nothing. -/
+  | declare (A I : List V)
+  | ask (q : Req) (p : Prin) (r : Rec)
+  /-- The copy is taken again. -/
+  | copy
+
+def declStep (fresh : Bool) (cat : Cat) (T : List Table) (res : Res) (ex : Ex) (s : OwS) : OwE → OwS
+  | .declare A I => if A ∈ s.rows.map (·.1) then s else { s with rows := s.rows ++ [(A, I)] }
+  | .ask q p r => { s with out := s.out ++ [ans {} cat T res ex (asked (some (if fresh then inForce s else s.snap)) [] q p) r] }
+  | .copy => { s with snap := inForce s }
+
+def declRun (fresh : Bool) (cat : Cat) (T : List Table) (res : Res) (ex : Ex) (s : OwS) (es : List OwE) : OwS :=
+  es.foldl (declStep fresh cat T res ex) s
+
+/-- Rule: "after a hand-over the old owner's requests are judged without it, the new owner's with it, by the tables as they
+stand". A new set `A`, resolved to `I`, is declared; then any requests are asked and any set declared before, `A` and the
+old one too (an old release that starts again), is declared once more: the set in force stays `I`, and a request is judged
+by it. -/
+theorem handover_moves_the_owner (cat : Cat) (T : List Table) (res : Res) (ex : Ex) (s : OwS) (A I : List V)
+    (hA : A ∉ s.rows.map (·.1)) (es : List OwE)
+    (hes : ∀ B J, OwE.declare B J ∈ es → B = A ∨ B ∈ s.rows.map (·.1)) (q : Req) (p : Prin) (r : Rec) :
+    let s1 := declRun true cat T res ex (declStep true cat T res ex s (.declare A I)) es
+    inForce s1 = I ∧
+      (declStep true cat T res ex s1 (.ask q p r)).out = s1.out ++ [ans {} cat T res ex (asked (some I) [] q p) r] := by
+  have key : ∀ (es : List OwE) (s1 : OwS), s1.rows = s.rows ++ [(A, I)] →
+      (∀ B J, OwE.declare B J ∈ es → B = A ∨ B ∈ s.rows.map (·.1)) →
+      (declRun true cat T res ex s1 es).rows = s.rows ++ [(A, I)] := by
+    intro es
+    induction es with
+    | nil => intro s1 h _; exact h
+    | cons e es ih =>
+      intro s1 h hes
+      refine ih _ ?_ fun B J hB => hes B J (List.mem_cons_of_mem _ hB)
+      cases e with
+      | declare B J =>
+        have hB := hes B J (by simp)
+        have : B ∈ s1.rows.map (·.1) := by rw [h]; rcases hB with rfl | hB <;> simp_all
+        rw [declStep, if_pos this]; exact h
+      | ask q p r => exact h
+      | copy => exact h
+  have h1 := key es (declStep true cat T res ex s (.declare A I)) (by simp only [declStep, hA, ite_false]) hes
+  have hf : inForce (declRun true cat T res ex (declStep true cat T res ex s (.declare A I)) es) = I := by simp [inForce, h1]
+  refine ⟨hf, ?_⟩
+  change _ ++ [ans {} cat T res ex (asked (some (inForce _)) [] q p) r] = _
+  rw [hf]
+
+/-! ### Witnesses and controls: Mona hands over to Ada; the bot is an agent, `flow` a flow's account -/
+
+def flowId : V := .str 30
+/-- An app's first table: the owners read the invitations. -/
+def ownersRead : List Table := [{ res := 1, rows := [
+  { cells := [(cAct, .eq (.lit sGet)), (ownerCol, hasC)], eff := .allow }] }]
+def nobody : OwS := ⟨[], [], []⟩
+def getBy (p : Prin) : OwE := .ask (rqG 0) p (ord none)
+def acts (id : V) (via : List V) : Prin := ⟨some id, kindV .person, some via, some [], none⟩
+
+/-- Witness: Mona is the owner and reads; so does the bot acting for her; a run of a flow she started does not, nor a
+visitor, nor Ada. After the hand-over Ada reads and Mona, her bot and an old release that declares Mona again change
+nothing of that. Before any declaration nobody is an owner, and nothing errs. -/
+theorem handover_story :
+    (declRun true catAll ownersRead 1 noEx nobody [getBy (acts mona []),
+      .declare [.str 90] [mona], getBy (acts mona []), getBy (acts mona [bot]), getBy (acts flowId [mona]),
+      getBy anon, getBy (acts ada []),
+      .declare [.str 91] [ada], getBy (acts mona []), getBy (acts mona [bot]), getBy (acts ada []),
+      .declare [.str 90] [mona], getBy (acts mona []), getBy (acts ada [])]).out =
+      [false, true, true, false, false, false, false, false, true, false, true] := by decide
+
+/-- Control (`fresh` off): the set copied when the process started, when the table was compiled (a plan kept by the content
+of its table, which a hand-over does not change), or into the token at the sign-in: the old owner still reads after the
+hand-over and the new one does not. -/
+theorem copied_owner_outlives_handover :
+    let es := [OwE.declare [.str 90] [mona], .copy, .declare [.str 91] [ada], getBy (acts mona []), getBy (acts ada [])]
+    (declRun false catAll ownersRead 1 noEx nobody es).out = [true, false] ∧
+      (declRun true catAll ownersRead 1 noEx nobody es).out = [false, true] := by decide
+
+/-- Control (the ids written in the app's table, the one way before): the hand-over leaves the app's tables as they are, so
+the old owner's row still names her. -/
+theorem named_owner_outlives_handover :
+    let es := [OwE.declare [.str 90] [mona], .declare [.str 91] [ada], getBy (acts mona []), getBy (acts ada [])]
+    (declRun true catAll (ownersRead.map (nameT [mona])) 1 noEx nobody es).out = [true, false] ∧
+      (declRun true catAll (ownersRead.map (nameT [ada])) 1 noEx nobody es).out =
+        (declRun true catAll ownersRead 1 noEx nobody es).out := by decide
+
+/-- The fact asked of the actor OR its chain. -/
+def ownerChain (O : List V) (p : Prin) : Option V :=
+  some (bv ((p.id.toList ++ p.via.getD []).any fun a => decide (a ∈ O)))
+
+/-- Control (the chain asked too): a run of a flow that Mona started has her in its chain, so every flow an owner starts
+would read as an owner; a run acts as its flow. By the actor's id it does not. -/
+theorem chain_makes_every_flow_an_owner :
+    let run := acts flowId [mona]
+    ans {} catAll ownersRead 1 noEx (factOn (ownerChain [mona] run) (lower [] (rqG 0) run)) (ord none) = true ∧
+      ans {} catAll ownersRead 1 noEx (asked (some [mona]) [] (rqG 0) run) (ord none) = false := by decide
+
+/-- A row that wants the owner in person says so beside it, with the chain, as beside `$actor.id`: Mona reads, her bot does
+not. -/
+theorem owner_in_person :
+    let ks : List (SetSrc × V) := [(.via, bot)]
+    let T : List Table := ownersRead ++ [{ res := 1, rows := [{ cells := [has ks .via bot], eff := .deny }] }]
+    ans {} catAll T 1 noEx (asked (some [mona]) ks (rqG 0) (acts mona [])) (ord none) = true ∧
+      ans {} catAll T 1 noEx (asked (some [mona]) ks (rqG 0) (acts mona [bot])) (ord none) = false := by decide
+
+/-- Everyone reads, but an owner does not: two rows. -/
+def allButOwners : List Table := [{ res := 1, rows := [
+  { cells := [(cAct, .eq (.lit sGet))], eff := .allow }, { cells := [(ownerCol, hasC)], eff := .deny }] }]
+
+/-- Control (UNKNOWN for a visitor, as `$actor.id` is): a deny row on owners would refuse every visitor. FALSE does not.
+A set nobody could read refuses the signed-in, whoever they are, and leaves the visitor. -/
+theorem visitor_is_no_owner :
+    ans {} catAll allButOwners 1 noEx (factOn none (lower [] (rqG 0) anon)) (ord none) = false ∧
+      ans {} catAll allButOwners 1 noEx (asked (some [mona]) [] (rqG 0) anon) (ord none) = true ∧
+      ans {} catAll allButOwners 1 noEx (asked none [] (rqG 0) anon) (ord none) = true ∧
+      ans {} catAll allButOwners 1 noEx (asked none [] (rqG 0) (acts ada [])) (ord none) = false ∧
+      ans {} catAll ownersRead 1 noEx (asked none [] (rqG 0) (acts mona [])) (ord none) = false := by decide
+
+/-- Non-vacuity of `owner_row_follows_the_set` and `owner_unread_changes_nothing`. -/
+theorem owner_hypotheses_met :
+    valid {} catAll ownersRead 1 = valid {} catAll (ownersRead.map (nameT [ada])) 1 ∧
+      (∀ t ∈ ownersRead, ∀ x ∈ t.rows, ∀ c ∈ x.cells, readsOwner c = true → x.eff = .allow ∧ c.2 = hasC) ∧
+      ∀ t ∈ orderT, ∀ x ∈ t.rows, ∀ c ∈ x.cells, readsOwner c = false := by decide
 
 end Z0laws.Sources
