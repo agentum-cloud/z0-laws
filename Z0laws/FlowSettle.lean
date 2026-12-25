@@ -77,10 +77,11 @@ Laws.
   `noOuts`, `unread`); `unkeyed_create_chooses` (`unkeyed` off: on a target that records no key the settler chooses
   between two records of the flow's own account; Go-must 11).
 * The claim with no outputs. `absent_is_the_right_claim`: on a known record it is answered as the claim that names that
-  record; `absent_refused_unreadable`: where z0 cannot read the output back it stays refused; `given_as_before`: a claim
+  record; `absent_refused_unreadable`: where a step declares an output and z0 cannot read it back it stays refused;
+  `given_as_before`: a claim
   with outputs, and any claim on a step that names no record, is answered as before. `settle_outputs_observed` and
   `settle_outputs_not_steered` hold of it. Witness and controls `absent_claim_reads_the_record` (the rule before refused
-  it; taken as "no outputs", a later step reads what nobody observed). `naming_catches_the_wrong_record`: what a claim
+  it, for a step that declares outputs; taken as "no outputs", a later step reads what nobody observed). `naming_catches_the_wrong_record`: what a claim
   with outputs still catches, a person who looked at another record.
 Witnesses of the first five: `settle_landed_continues` (the answer lost past the window; settled landed: done, one effect, no send
 after), `settle_not_landed_retries_once` (the request lost; settled not landed; try 2 sent and applied: one effect;
@@ -153,11 +154,13 @@ The world the Go must make true (each a test; 7 and 8 are `Schedule`'s).
    (a) a call whose request names its target id: a claim with `outputs` left out is taken as it is, and one that gives
        them must have at `#/id` that id, else 422 `bad_claim` (`idEq`); left out is the member absent (or null), never an
        empty object, which is a claim that lacks the outputs the step declares, 422 as before; every output is
-       computed from z0's read of that record, as the step's answer would be,
+       computed from z0's read of that record, as the step's answer would be (a step that declares NO output is not in the
+       model: it lands with none and with no read, as before, also when the record is gone, or a true "landed" would be
+       refused),
        none from the claim (`reread`); a record the flow's account cannot read is 422; an operation whose answer is
        not the record at `id` (`evaluate`, flow_driver.go:902-907, and any such operation) is (c); with the outputs left
        out nothing says which record the person looked at, so the page that asks names it first
-       (`naming_catches_the_wrong_record`);
+       (`naming_catches_the_wrong_record`; with them only a step that declares an output of the record's `id` says it);
    (b) a create: the claim names the record the call made; z0 reads it and takes it only if the flow's account made it
        (`maker`), at or after the row's `sent_at` by the database's clock (`after`), and under the step's key
        `run:node:try`, or with the step's request id (`keyEq`); the outputs are computed from that read; otherwise
@@ -1059,7 +1062,8 @@ theorem absent_is_the_right_claim (fa : Nat) (v : View) (st : Stp) {b : Nat} (hb
     stored oz fa v st none = stored oz fa v st (some ⟨b, val⟩) := by
   simp [stored, blindT_oz, hb]
 
-/-- Rule ("a step whose output cannot be read back stays refused"): with no outputs given, a known record the flow's account
+/-- Rule ("a step whose output cannot be read back stays refused"), of a step that declares an output (every step here
+does; one that declares none has nothing to read back and lands as before): with no outputs given, a known record the flow's account
 cannot read, a create on a target that records the key (the claim has to name the record), and a step z0 cannot read back
 whose output is read, are each refused. -/
 theorem absent_refused_unreadable (fa : Nat) (v : View) (st : Stp)
@@ -1149,7 +1153,7 @@ theorem absent_claim_reads_the_record :
     stored { absentBlank := true } 1 [victim] onResv none = some none ∧ stored oz 1 [victim] onResv none = none := by
   decide
 
-/-- What a claim with outputs still catches: a person who looked at another record. Naming it is refused; leaving the
+/-- What a claim with outputs still catches, where one of them is the record's id: a person who looked at another record. Naming it is refused; leaving the
 outputs out says nothing of the record looked at, so the page names the record before the claim. -/
 theorem naming_catches_the_wrong_record :
     stored oz 1 vAll onResv (some other.out) = none ∧ stored oz 1 vAll onResv none = some (some resv.out) := by

@@ -65,12 +65,14 @@ Laws.
   actor's id is in the owner set in force, FALSE for a caller with no actor, UNKNOWN only when there is an actor and the
   set cannot be read; the actor is asked, never its chain, as for `$actor.id`. `owner_unread_changes_nothing`: a table
   that does not read it answers as before. `owner_row_follows_the_set`: an allow row on it is the row that names the ids
-  of the set in force, whatever that set is, so a hand-over edits no table. `owner_unreadable_closed`.
+  of the set in force, for any set that is not empty, so a hand-over edits no table. `owner_unreadable_closed`.
   `handover_moves_the_owner`: after a new declaration the set is the new one, through any requests and any older
-  declaration made again. An open approval request does not outlive a declaration that acts
+  declaration made again. `racing_write_comes_first`: a write that read the set before a hand-over and commits after it
+  is as if it came first. An open approval request does not outlive a declaration that acts
   (`ApprovalRequest.declare_voids_requests`); a version is a record that nothing judges until it is put in force, by the
   rows of that day. Witnesses `handover_story`, `owner_in_person`, `owner_hypotheses_met`. Controls:
   `copied_owner_outlives_handover`, `named_owner_outlives_handover`, `chain_makes_every_flow_an_owner`,
+  `two_sets_in_one_request`,
   `visitor_is_no_owner`.
 
 Templates (a record column is a bare name, a request source carries `$`):
@@ -147,9 +149,18 @@ The world the Go must make true:
   value is whether the actor's id is, as the same text `$actor.id` compares, in the ids of the newest declaration, the row
   the last-owner rule reads; no declaration is the empty set, FALSE; no actor is FALSE with no read;
 * it is read when the request is judged, in the transaction or snapshot of the judge, and only for a table that reads it:
-  a write's read is SERIALIZABLE, so a hand-over that commits between the judge and the commit aborts one of the two; never
-  a value kept in the process, in the plan kept by the content of its table, in a memo that outlives its snapshot, in a
-  token or in a run's record (`copied_owner_outlives_handover`);
+  never a value kept in the process, in the plan kept by the content of its table, in a memo that outlives its snapshot,
+  in a token or in a run's record (`copied_owner_outlives_handover`);
+* a hand-over that commits between a write's snapshot and its commit: BOTH may commit, in the order write, hand-over. The
+  write reads the owner row that the hand-over makes old, and the hand-over reads nothing of the write: one read-write
+  dependency, which SERIALIZABLE lets through. Ruled out: a request judged by two sets (`two_sets_in_one_request`: every
+  ask of a request reads one snapshot), a request that begins after the hand-over's commit and is judged by the old set,
+  and a write skew where the hand-over does read what the write writes (an approval request opened by the old owner, which
+  the hand-over cancels; a version put in force on a table it replaces): there one of the two aborts and runs again. NOT
+  ruled out: a write of the old owner that commits after the hand-over did, by at most the life of its transaction. It is
+  the same for any row that a hand-over replaces. Tests: the old owner's write held between its judgement and its commit
+  while the hand-over commits: both commit, and it is judged by the old set; the same write begun after that commit is
+  refused; an approval request held the same way: one of the two runs again, and none stays open;
 * a failed read is the transaction's error, and a set that cannot be parsed is NULL: neither is FALSE, which would pass a
   row that denies owners (`owner_unreadable_closed`, `visitor_is_no_owner`);
 * an agent that acts for an owner is TRUE, as `$actor.id` is the owner's; a flow's run, a service and a handler are FALSE
@@ -1229,8 +1240,9 @@ def nameT (l : List V) (t : Table) : Table := { t with rows := t.rows.map (nameR
 
 /-- Rule: "a hand-over needs no edit of a table": on the set in force `l`, a table whose allow rows say `$actor.owner eq
 true` answers every request as the table that names the ids of `l` in their place. So one table, never edited, is after
-each hand-over the table somebody would have had to write. The catalogue takes both tables, and gives `$actor.owner` and
-`$actor.id` no closed domain. -/
+each hand-over the table somebody would have had to write. The catalogue takes both tables (`hv`): a table that names an
+EMPTY set is refused at its save (`in []`), so the set is not empty; before any declaration `handover_story` says that
+nobody is an owner. -/
 theorem owner_row_follows_the_set (cat : Cat) (T : List Table) (res : Res) (ex : Ex) (l : List V)
     (keys : List (SetSrc × V)) (base : Req) (p : Prin) (r : Rec) (hv : valid {} cat T res = valid {} cat (T.map (nameT l)) res)
     (h : ∀ t ∈ T, ∀ x ∈ t.rows, ∀ c ∈ x.cells, readsOwner c = true → x.eff = .allow ∧ c.2 = hasC) :
@@ -1344,6 +1356,20 @@ theorem handover_moves_the_owner (cat : Cat) (T : List Table) (res : Res) (ex : 
   change _ ++ [ans {} cat T res ex (asked (some (inForce _)) [] q p) r] = _
   rw [hf]
 
+/-- A write that races a hand-over: it is judged on what its snapshot `s0` holds and commits into the later `s`. -/
+def lateAsk (cat : Cat) (T : List Table) (res : Res) (ex : Ex) (s0 s : OwS) (q : Req) (p : Prin) (r : Rec) : OwS :=
+  { s with out := s.out ++ [ans {} cat T res ex (asked (some (inForce s0)) [] q p) r] }
+
+/-- Rule: "a write that races a hand-over is judged by the set it read, as if it came first": a write whose snapshot is
+before the declaration, and that commits after it, leaves exactly what the write and then the declaration leave. So both
+commit: the order write, hand-over is a serial one, and SERIALIZABLE aborts neither for this alone. A request whose snapshot
+begins after the hand-over's commit is `handover_moves_the_owner`'s. -/
+theorem racing_write_comes_first (cat : Cat) (T : List Table) (res : Res) (ex : Ex) (s : OwS) (A I : List V) (q : Req)
+    (p : Prin) (r : Rec) :
+    lateAsk cat T res ex s (declStep true cat T res ex s (.declare A I)) q p r =
+      declStep true cat T res ex (declStep true cat T res ex s (.ask q p r)) (.declare A I) := by
+  by_cases h : A ∈ s.rows.map (·.1) <;> simp [lateAsk, declStep, h]
+
 /-! ### Witnesses and controls: Mona hands over to Ada; the bot is an agent, `flow` a flow's account -/
 
 def flowId : V := .str 30
@@ -1412,6 +1438,15 @@ theorem visitor_is_no_owner :
       ans {} catAll allButOwners 1 noEx (asked none [] (rqG 0) anon) (ord none) = true ∧
       ans {} catAll allButOwners 1 noEx (asked none [] (rqG 0) (acts ada [])) (ord none) = false ∧
       ans {} catAll ownersRead 1 noEx (asked none [] (rqG 0) (acts mona [])) (ord none) = false := by decide
+
+/-- Control (one snapshot): a request that core asks of the rows twice (an action and the edit beside it), the first half
+judged by the set of before the hand-over and the second by the one after it, passes although each set refuses it: no
+order of the two gives that answer. One snapshot for the whole request rules it out. -/
+theorem two_sets_in_one_request :
+    let half (T : List Table) (O : List V) := ans {} catAll T 1 noEx (asked (some O) [] (rqG 0) (acts mona [])) (ord none)
+    (half ownersRead [mona] && half allButOwners [ada]) = true ∧
+      (half ownersRead [mona] && half allButOwners [mona]) = false ∧
+      (half ownersRead [ada] && half allButOwners [ada]) = false := by decide
 
 /-- Non-vacuity of `owner_row_follows_the_set` and `owner_unread_changes_nothing`. -/
 theorem owner_hypotheses_met :
