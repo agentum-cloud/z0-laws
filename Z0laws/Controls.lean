@@ -1,0 +1,847 @@
+import Mathlib.Tactic
+
+/-!
+# Controls: which write controls a document offers (Epic 8, the probe)
+
+A document (a get, an entry of a list, a target in `_embedded`) offers write controls: update, patch, delete, restore
+and the moves (`POST /orders/{id}/approve`). Epic 8 filters them by asking the resource's Rule, read-only, in the
+read's snapshot: the PROBE (round table 19, synthesis §4). A control the probe hides is left out of the document, and
+MCP `run` does not send it.
+
+Model. A record is a map from fields to values (`Rec F V := F → Option V`, z0's `model.Record`; a field that is not
+in the map is `none`). A snapshot is `Snap := Id → Option Rec`, one REPEATABLE READ View. A Rule sees a request
+(`Req`: actor, operation, the move's name `action`, `Old`, `New`) and a Reader, which reads the snapshot; it is a
+pure function of these, so by its type it reads nothing else. Its answer is a scope (a predicate on the id and the
+record), a Deny, an error, a recovered panic, or `InsufficientScope` (the typed refusal that carries a step-up).
+
+* The REAL write of id `i` stored as `r` is accepted by the rule (before commit; a unique index is not modelled) iff
+  the rule answers a scope that holds `Old` and `New` (`accepts`): a Deny, an error, a panic and `InsufficientScope`
+  all refuse it.
+* The PROBE of a control asks the rule ONE request built from the stored record (`probeReq`): update and patch with
+  `New = Old` (the write that changes nothing); delete and restore with `New` none, the real request itself; a move
+  `(m, f, To, Input)` as a patch with `action = m` and `New = Old ⊕ {f := To}` with the Input fields REMOVED (an
+  absent input is unknown). The control is hidden iff that answer is a Deny or a scope that excludes the stored
+  record (`Hides`); every other answer keeps it.
+
+Laws:
+* `absent_exact_delete`, `absent_exact_restore`: the delete (restore) control is absent iff the real delete (restore)
+  at that snapshot is refused by a Deny or by the scope, i.e. for a reason other than an error, a panic or
+  `InsufficientScope` (`absent_exact_iff`). True by the definitions: the probe asks the real request and only a Deny
+  or an excluding scope hides. Control: `unscoped_probe_breaks_exact` (a probe that reads only Deny keeps delete on a
+  record the scope excludes).
+* `absent_sound_noop` (`_patch`): for a rule that, on an update or a patch with no move name, allows the no-op write
+  whenever it allows some write (`NoopWidest`), an absent update (patch) control means every update (patch) of that
+  record is refused, at that snapshot. `newBlind_noopWidest`, `changeGuarded_noopWidest`, `mustSetStatus_noopWidest`:
+  a rule that ignores `New`, Strict's state rule "a CHANGED field must take a legal step", and a move rule that denies
+  the no-op of a cancel, are `NoopWidest`; non-vacuity: `viewer_hides_update`, `stateRule_offers_update`. Controls:
+  `noop_refusing_rule_hides_edit`, `noopRefusing_not_noopWidest` (the hypothesis is needed), `nil_probe_hides_edits`
+  (probing with `New` none hides the state rule's update, which accepts a title edit). OUTSIDE the law:
+  probe.md's `own` rule (`New["owner"] != Actor` → Deny), `own_hides_but_accepts`, `own_not_noopWidest`: another
+  actor's update is hidden, yet the update that makes the actor the owner is accepted.
+* `absent_create_sound`: create is probed with no `Old` and `New` none and hidden only by a Deny; for a rule that does
+  not read `New` on a create, an absent create means every create is refused (`viewer_create_newBlind`,
+  `viewer_hides_create`, `viewer_refuses_every_create`). Control:
+  `start_draft_hides_create` ("must start in draft" hides create, yet a draft create is accepted; Strict's Default).
+* `only_deny_hides`: an error, a panic and `InsufficientScope` keep a control; `hidden_is_deny_or_scope`: a hidden
+  control's answer is a Deny or a scope excluding the record, never a step-up; `controls_mono`: a rule whose answers
+  are everywhere at least as open (`AnsLe`: a Deny turned into anything, any answer turned into an error, a panic or
+  `InsufficientScope`, a scope widened) offers at least the same controls. Control: `hide_any_loses_step_up` (the
+  round table 18 probe, which hid on any refusal, hides delete from a Ledger rule whose real delete answers the 403
+  step-up).
+* `memo_sound`: a sequence of rule calls through ONE Reader memo filled from one snapshot answers what the unmemoised
+  calls answer (`memo_sound_from`, for any calls); its content is the one-snapshot assumption.
+  `memo_unsound_in_write`: in a batch whose items write, a memo kept across items answers an item's rule from the
+  stale snapshot: a parent lock written by item 1 is missed by item 2, which the SERIALIZABLE order denies.
+* `page_independent`: an application gives every id a resource with its own rule and declared controls; a page (its
+  entries and their embedded targets) is probed in one call through one shared memo; then, in one View, the controls
+  of `j` on a list page (an entry, or a target embedded in any entry) are those of its get (`shown_z0` says what they
+  are). Controls, each a document whose record 1 differs from its get: `two_views_break_page` (rows from one View, the
+  Reader in another, probe.md §3), `parent_rule_breaks_page` (a target probed with its parent's rule),
+  `unprobed_embed_breaks_page` (targets not probed, round table 18's `expand.go`).
+* `move_probe`: for a move `(m, f, To, Input)` and a rule that, whenever it accepts the move with some candidate
+  input, answers the move with the Input fields removed by a scope holding `Old` (`AbsentUnknown`, per move, a
+  property of the rule; its request `unknownReq` is written out, not `probeReq`), an absent move control means the
+  rule refuses the move for EVERY candidate input. The proof needs the probe's `New` to be exactly `Old ⊕ {f := To}`
+  with the Input fields removed: a probe that keeps the inputs, sends `New` none, or omits `f := To` breaks it.
+  Instances: `tenant_absentUnknown` (a tenant scope, every move), `changeGuarded_absentUnknown` and
+  `stateMove_absentUnknown` (Strict's state rule, every move whose Input does not contain the guarded field),
+  `reasonUnknown_absentUnknown` ("a cancel needs a non-empty reason, when the reason is given"); non-vacuity:
+  `tenant_offers_cancel`, `stateMove_offers_cancel`, `reasonUnknown_offers_cancel`, `denyAll_move_probe`. Controls:
+  `needs_reason_hides_cancel`, `needsReason_not_absentUnknown` (a rule that reads a missing reason as no reason hides
+  `cancel`, whose real request with a reason is accepted); `own_field_input_hides_move`,
+  `stateMove_not_absentUnknown_own_field` (an Input containing the move's own field: the state rule hides a cancel it
+  accepts). The round 1 form `AbsentUnknownAll` (every request and every Input, scope also on `New`) is too strong:
+  `tenant_not_absentUnknownAll`, `stateMove_not_absentUnknownAll`.
+  For Go: declaring a move whose Input contains its own field is refused (a declaration refusal, seat `actions`).
+
+Assumed, not proved (the implementation's tasks): the Go probe's Request is `probeReq`'s (delete and restore: the real
+request); the probe is asked in the View the document is built from, before Secrets are hidden; the memo lives in a
+read-only View only (no memo in `Do`); a recovered panic is an answer like an error; the declared read set of a call
+(`App.rd`) is not derived from the rule (the laws hold for any). Not modelled: the hook (the probe does not run it:
+a hook that refuses makes a control offered and refused, seat `actions`'s `offered_implies_accepted`); a unique index
+at commit; the order of the controls; the cost; a rule with side effects; the clock.
+-/
+
+namespace Z0Laws.Controls
+
+abbrev Id := ℕ
+abbrev Actor := ℕ
+abbrev Name := ℕ
+
+/-- A record: a map from fields to values; an absent field is `none`. -/
+abbrev Rec (F V : Type) := F → Option V
+
+/-- A snapshot (one View): what a Reader reads. -/
+abbrev Snap (F V : Type) := Id → Option (Rec F V)
+
+inductive Op | create | update | patch | delete | restore
+  deriving DecidableEq
+
+/-- What the rule sees: z0's `Request` (a move is a patch with `action` set). -/
+structure Req (F V : Type) where
+  actor : Actor
+  op : Op
+  action : Option Name := none
+  old : Option (Rec F V)
+  new : Option (Rec F V)
+
+inductive Answer (F V : Type)
+  | scope (p : Id → Rec F V → Prop)
+  | deny
+  | error
+  | panic
+  | insufficient
+
+/-- A rule: a pure function of the request and of the snapshot its Reader reads. -/
+abbrev Rule (F V : Type) := Req F V → Snap F V → Answer F V
+
+variable {F V : Type}
+
+/-- The real write of id `i` is accepted (before commit): a scope that holds `Old` and `New`. -/
+def accepts (x : Answer F V) (i : Id) (q : Req F V) : Prop :=
+  ∃ p, x = .scope p ∧ (∀ o, q.old = some o → p i o) ∧ (∀ n, q.new = some n → p i n)
+
+/-- A probe answer hides the control of record `i` stored as `r`: a Deny, or a scope that excludes `r`. -/
+def Hides (x : Answer F V) (i : Id) (r : Rec F V) : Prop :=
+  x = .deny ∨ ∃ p, x = .scope p ∧ ¬ p i r
+
+/-- A control a document may offer; a move carries its name, its field, its target value and its Input fields. -/
+inductive Ctl (F V : Type)
+  | update | patch | delete | restore
+  | move (m : Name) (f : F) (tgt : V) (ins : List F)
+
+section Fields
+variable [DecidableEq F]
+
+/-- `Old ⊕ {f := To}`. -/
+def moved (r : Rec F V) (f : F) (t : V) : Rec F V := Function.update r f (some t)
+
+/-- The Input fields set from `inp`, the others kept. -/
+def withInput (r : Rec F V) (ins : List F) (inp : Rec F V) : Rec F V := fun g => if g ∈ ins then inp g else r g
+
+/-- The Input fields removed (unknown). -/
+def removed (r : Rec F V) (ins : List F) : Rec F V := withInput r ins fun _ => none
+
+/-- The one request the probe asks for a control of a record stored as `r`. -/
+def probeReq (a : Actor) (r : Rec F V) : Ctl F V → Req F V
+  | .update => { actor := a, op := .update, old := some r, new := some r }
+  | .patch => { actor := a, op := .patch, old := some r, new := some r }
+  | .delete => { actor := a, op := .delete, old := some r, new := none }
+  | .restore => { actor := a, op := .restore, old := some r, new := none }
+  | .move m f t ins => { actor := a, op := .patch, action := some m, old := some r, new := some (removed (moved r f t) ins) }
+
+/-- The control `c` is offered on record `i` stored as `r`, in snapshot `σ`. -/
+def Offered (rule : Rule F V) (a : Actor) (σ : Snap F V) (i : Id) (r : Rec F V) (c : Ctl F V) : Prop :=
+  ¬ Hides (rule (probeReq a r c) σ) i r
+
+/-! ## 1. Delete and restore: exact -/
+
+omit [DecidableEq F] in
+/-- A real request with no `New` whose `Old` is the stored record: the probe asks it as it is. -/
+theorem absent_exact_iff {x : Answer F V} {i : Id} {r : Rec F V} {q : Req F V} (ho : q.old = some r)
+    (hn : q.new = none) : Hides x i r ↔ ¬ accepts x i q ∧ x ≠ .error ∧ x ≠ .panic ∧ x ≠ .insufficient := by
+  unfold Hides accepts
+  rw [ho, hn]
+  cases x with
+  | scope p => simp
+  | deny => simp
+  | error => simp
+  | panic => simp
+  | insufficient => simp
+
+/-- The real delete of `i` stored as `r` by actor `a`. -/
+def delReq (a : Actor) (r : Rec F V) : Req F V := { actor := a, op := .delete, old := some r, new := none }
+
+/-- The real restore. -/
+def resReq (a : Actor) (r : Rec F V) : Req F V := { actor := a, op := .restore, old := some r, new := none }
+
+/-- The delete control is absent iff the real delete at that snapshot is refused by a Deny or the scope. True by the
+definitions: the probe asks the real request itself (`probeReq .delete = delReq`, `rfl`) and only a Deny or an
+excluding scope hides (`absent_exact_iff`). The implementation's task: the Go probe's Request equals the real delete's. -/
+theorem absent_exact_delete (rule : Rule F V) (a : Actor) (σ : Snap F V) (i : Id) (r : Rec F V) :
+    ¬ Offered rule a σ i r .delete ↔ ¬ accepts (rule (delReq a r) σ) i (delReq a r) ∧
+      rule (delReq a r) σ ≠ .error ∧ rule (delReq a r) σ ≠ .panic ∧ rule (delReq a r) σ ≠ .insufficient := by
+  rw [Offered, not_not]; exact absent_exact_iff rfl rfl
+
+/-- As `absent_exact_delete`, for restore; true by the same definitions. -/
+theorem absent_exact_restore (rule : Rule F V) (a : Actor) (σ : Snap F V) (i : Id) (r : Rec F V) :
+    ¬ Offered rule a σ i r .restore ↔ ¬ accepts (rule (resReq a r) σ) i (resReq a r) ∧
+      rule (resReq a r) σ ≠ .error ∧ rule (resReq a r) σ ≠ .panic ∧ rule (resReq a r) σ ≠ .insufficient := by
+  rw [Offered, not_not]; exact absent_exact_iff rfl rfl
+
+/-- Soundness and completeness as corollaries: an accepted delete is offered; an absent one is refused. -/
+theorem accepted_delete_offered {rule : Rule F V} {a : Actor} {σ : Snap F V} {i : Id} {r : Rec F V}
+    (h : accepts (rule (delReq a r) σ) i (delReq a r)) : Offered rule a σ i r .delete :=
+  fun hh => ((absent_exact_delete rule a σ i r).1 (not_not.2 hh)).1 h
+
+end Fields
+
+/-! ## 2. Update and patch: sound under `NoopWidest` -/
+
+/-- For an update or a patch with no move name: a rule that allows some write of `Old` allows the write that changes
+nothing. -/
+def NoopWidest (rule : Rule F V) : Prop :=
+  ∀ (q : Req F V) (σ : Snap F V) (i : Id) (o n : Rec F V), q.action = none → (q.op = .update ∨ q.op = .patch) →
+    q.old = some o → q.new = some n →
+    accepts (rule q σ) i q → accepts (rule { q with new := some o } σ) i { q with new := some o }
+
+section Fields2
+variable [DecidableEq F]
+
+omit [DecidableEq F] in
+theorem not_accepts_of_hides {x : Answer F V} {i : Id} {r : Rec F V} {q : Req F V} (ho : q.old = some r)
+    (h : Hides x i r) : ¬ accepts x i q := by
+  rintro ⟨p, rfl, hpo, -⟩
+  rcases h with h | ⟨p', hp', hn'⟩
+  · cases h
+  · cases hp'; exact hn' (hpo r ho)
+
+/-- The real update (patch) of a record stored as `o`, writing `n`. -/
+def editReq (a : Actor) (op : Op) (o n : Rec F V) : Req F V := { actor := a, op := op, old := some o, new := some n }
+
+/-- An absent update control: every update of that record is refused at that snapshot (patch: `absent_sound_noop_patch`). -/
+theorem absent_sound_noop {rule : Rule F V} (hw : NoopWidest rule) {a : Actor} {σ : Snap F V} {i : Id}
+    {o : Rec F V} (h : ¬ Offered rule a σ i o .update) (n : Rec F V) :
+    ¬ accepts (rule (editReq a .update o n) σ) i (editReq a .update o n) := fun ha =>
+  not_accepts_of_hides (q := probeReq a o .update) rfl (not_not.1 h) (hw _ σ i o n rfl (Or.inl rfl) rfl rfl ha)
+
+theorem absent_sound_noop_patch {rule : Rule F V} (hw : NoopWidest rule) {a : Actor} {σ : Snap F V} {i : Id}
+    {o : Rec F V} (h : ¬ Offered rule a σ i o .patch) (n : Rec F V) :
+    ¬ accepts (rule (editReq a .patch o n) σ) i (editReq a .patch o n) := fun ha =>
+  not_accepts_of_hides (q := probeReq a o .patch) rfl (not_not.1 h) (hw _ σ i o n rfl (Or.inr rfl) rfl rfl ha)
+
+end Fields2
+
+/-- A rule that does not read `New`. -/
+def NewBlind (rule : Rule F V) : Prop := ∀ q σ, rule q σ = rule { q with new := none } σ
+
+theorem newBlind_noopWidest {rule : Rule F V} (hb : NewBlind rule) : NoopWidest rule := by
+  rintro q σ i o n - - ho hn ⟨p, hp, hpo, -⟩
+  refine ⟨p, ?_, fun o' h => hpo o' (by simpa using h), fun n' h => ?_⟩
+  · rw [hb]; rw [hb] at hp; exact hp
+  · simp only [Option.some.injEq] at h; subst h; exact hpo o ho
+
+/-- The state rule of Strict, as Go writes it: a CHANGED field `f` must take a legal step, else Deny (`New`'s field
+is read through the map, so a `New` none reads `none`); otherwise a rule `base` that does not read `New`. -/
+def changeGuarded [DecidableEq V] (base : Rule F V) (f : F) (legal : Option V → Option V → Prop) [DecidableRel legal] :
+    Rule F V := fun q σ => match q.old with
+  | some o => if o f ≠ q.new.bind (· f) ∧ ¬ legal (o f) (q.new.bind (· f)) then .deny else base { q with new := none } σ
+  | none => base { q with new := none } σ
+
+theorem changeGuarded_noopWidest [DecidableEq V] (base : Rule F V) (f : F) (legal : Option V → Option V → Prop)
+    [DecidableRel legal] : NoopWidest (changeGuarded base f legal) := by
+  rintro ⟨act, op, ac, old, new⟩ σ i o n - - ho hn ⟨p, hp, hpo, -⟩
+  dsimp only at ho hn; subst ho hn
+  have hb : base ⟨act, op, ac, some o, none⟩ σ = .scope p := by
+    simp only [changeGuarded] at hp; split_ifs at hp; exact hp
+  refine ⟨p, ?_, fun o' h => hpo o' h, fun n' h => ?_⟩
+  · simpa [changeGuarded] using hb
+  · simp only [Option.some.injEq] at h; subst h; exact hpo o rfl
+
+/-! ### Controls of section 2: concrete records over fields ℕ (0 status, 1 title, 2 reason) and values ℕ -/
+
+/-- Everything in scope. -/
+def all : Answer ℕ ℕ := .scope fun _ _ => True
+
+def r0 : Rec ℕ ℕ := fun g => if g = 0 then some 0 else if g = 1 then some 7 else none
+def r0t : Rec ℕ ℕ := Function.update r0 1 (some 8)
+
+/-- A rule that refuses a write that leaves the title (field 1) unchanged, and allows a change. -/
+def noopRefusing : Rule ℕ ℕ := fun q _ => if q.old.bind (· 1) = q.new.bind (· 1) then .deny else all
+
+theorem noop_refusing_rule_hides_edit :
+    ¬ Offered noopRefusing 0 (fun _ => none) 1 r0 .update ∧
+      accepts (noopRefusing (editReq 0 .update r0 r0t) fun _ => none) 1 (editReq 0 .update r0 r0t) := by
+  refine ⟨fun h => h (Or.inl ?_), ⟨fun _ _ => True, ?_, fun _ _ => trivial, fun _ _ => trivial⟩⟩
+  · simp [noopRefusing, probeReq]
+  · simp [noopRefusing, editReq, r0t, r0]; rfl
+
+/-- The hypothesis is needed: `noopRefusing` is not `NoopWidest`. -/
+theorem noopRefusing_not_noopWidest : ¬ NoopWidest noopRefusing := fun hw =>
+  noop_refusing_rule_hides_edit.1 fun hh => absent_sound_noop hw (fun h => h hh) r0t noop_refusing_rule_hides_edit.2
+
+/-- The state rule over field 0 with no legal step (a Strict status with no move from 0), base allows all. -/
+def stateRule : Rule ℕ ℕ := changeGuarded (fun _ _ => all) 0 (fun _ _ => False)
+
+/-- Probing update with `New` none (round table 18) hides it under the state rule, which accepts a title edit. -/
+theorem nil_probe_hides_edits :
+    Hides (stateRule { actor := 0, op := .update, old := some r0, new := none } fun _ => none) 1 r0 ∧
+      accepts (stateRule (editReq 0 .update r0 r0t) fun _ => none) 1 (editReq 0 .update r0 r0t) := by
+  refine ⟨Or.inl ?_, ⟨fun _ _ => True, ?_, fun _ _ => trivial, fun _ _ => trivial⟩⟩
+  · simp [stateRule, changeGuarded, r0]
+  · simp [stateRule, changeGuarded, editReq, r0t]; rfl
+
+/-- Non-vacuity: under the state rule the update is offered on `r0`; under a viewer rule (Deny every write) it is
+absent and the hypothesis holds, so every update is refused. -/
+theorem stateRule_offers_update : Offered stateRule 0 (fun _ => none) 1 r0 .update := by
+  rintro (h | ⟨p, hp, hn⟩)
+  · simp [stateRule, changeGuarded, probeReq, all] at h
+  · simp [stateRule, changeGuarded, probeReq, all] at hp; subst hp; exact hn trivial
+
+def viewer : Rule ℕ ℕ := fun q _ => if q.op = .create ∨ q.op = .update ∨ q.op = .patch ∨ q.op = .delete ∨
+  q.op = .restore then .deny else all
+
+theorem viewer_noopWidest : NoopWidest viewer := newBlind_noopWidest fun _ _ => rfl
+
+theorem viewer_hides_update : ¬ Offered viewer 0 (fun _ => none) 1 r0 .update :=
+  fun h => h (Or.inl (by simp [viewer, probeReq]))
+
+/-- probe.md's `own` rule (`New["owner"] != Actor` → Deny; owner = field 6) is OUTSIDE `absent_sound_noop`: on a
+record owned by actor 1, actor 0's update is hidden, yet the update that sets the owner to 0 is accepted (a take-over
+the rule permits). -/
+def own : Rule ℕ ℕ := fun q _ =>
+  if (q.op = .update ∨ q.op = .patch) ∧ q.new.bind (· 6) ≠ some q.actor then .deny else all
+def rx : Rec ℕ ℕ := fun g => if g = 6 then some 1 else none
+def rmine : Rec ℕ ℕ := Function.update rx 6 (some 0)
+
+theorem own_hides_but_accepts :
+    ¬ Offered own 0 (fun _ => none) 1 rx .update ∧
+      accepts (own (editReq 0 .update rx rmine) fun _ => none) 1 (editReq 0 .update rx rmine) := by
+  refine ⟨fun h => h (Or.inl ?_), ⟨fun _ _ => True, ?_, fun _ _ => trivial, fun _ _ => trivial⟩⟩
+  · simp [own, probeReq, rx]
+  · simp [own, editReq, rmine]; rfl
+
+theorem own_not_noopWidest : ¬ NoopWidest own := fun hw =>
+  own_hides_but_accepts.1 fun hh => absent_sound_noop hw (fun h => h hh) rmine own_hides_but_accepts.2
+
+/-- `NoopWidest` asks nothing of moves: "a cancel (action 5) must set status (field 0) to 9" denies the no-op of a
+cancel and is `NoopWidest`. -/
+def mustSetStatus : Rule ℕ ℕ := fun q _ =>
+  if q.action = some 5 ∧ q.new.bind (· 0) ≠ some 9 then .deny else all
+
+theorem mustSetStatus_noopWidest : NoopWidest mustSetStatus := by
+  rintro q σ i o n ha - - - -
+  exact ⟨fun _ _ => True, by simp [mustSetStatus, ha]; rfl, fun _ _ => trivial, fun _ _ => trivial⟩
+
+/-! ### Create: probed with no `Old` and `New` none, hidden only by a Deny -/
+
+/-- A create writing `n` (the probe: `n = none`). -/
+def createReq (a : Actor) (n : Option (Rec F V)) : Req F V := { actor := a, op := .create, old := none, new := n }
+
+/-- The create control is offered unless the rule Denies its probe (a scope has no stored record to exclude). -/
+def CreateOffered (rule : Rule F V) (a : Actor) (σ : Snap F V) : Prop := rule (createReq a none) σ ≠ .deny
+
+/-- For a rule that does not read `New` on a create, an absent create control means every create is refused. -/
+theorem absent_create_sound {rule : Rule F V}
+    (hb : ∀ q σ, q.op = .create → rule q σ = rule { q with new := none } σ) {a : Actor} {σ : Snap F V}
+    (h : ¬ CreateOffered rule a σ) (i : Id) (n : Rec F V) :
+    ¬ accepts (rule (createReq a (some n)) σ) i (createReq a (some n)) := by
+  rintro ⟨p, hp, -⟩
+  rw [hb _ σ rfl] at hp
+  have hd : rule (createReq a none) σ = .deny := not_not.1 h
+  change rule (createReq a none) σ = _ at hp
+  rw [hd] at hp; cases hp
+
+theorem viewer_hides_create : ¬ CreateOffered viewer 0 (fun _ => none) := fun h => h (by simp [viewer, createReq])
+
+/-- `viewer` meets the create law's hypothesis (it does not read `New`)... -/
+theorem viewer_create_newBlind : ∀ q σ, q.op = .create → viewer q σ = viewer { q with new := none } σ :=
+  fun _ _ _ => rfl
+
+/-- ...so its absent create control means every create is refused. -/
+theorem viewer_refuses_every_create (i : Id) (n : Rec ℕ ℕ) :
+    ¬ accepts (viewer (createReq 0 (some n)) fun _ => none) i (createReq 0 (some n)) :=
+  absent_create_sound viewer_create_newBlind viewer_hides_create i n
+
+/-- Control: "a create must start in draft (status 0)" reads `New`; its probe is denied, yet a draft create is
+accepted (the shape that belongs to Strict's Default, synthesis §4). -/
+def startDraft : Rule ℕ ℕ := fun q _ => if q.op = .create ∧ q.new.bind (· 0) ≠ some 0 then .deny else all
+
+theorem start_draft_hides_create :
+    ¬ CreateOffered startDraft 0 (fun _ => none) ∧
+      accepts (startDraft (createReq 0 (some r0)) fun _ => none) 1 (createReq 0 (some r0)) :=
+  ⟨fun h => h (by simp [startDraft, createReq]),
+    ⟨fun _ _ => True, by simp [startDraft, createReq, r0]; rfl, fun _ _ => trivial, fun _ _ => trivial⟩⟩
+
+/-! ## 3. Only a Deny or the scope hides -/
+
+theorem only_deny_hides [DecidableEq F] (rule : Rule F V) (a : Actor) (σ : Snap F V) (i : Id) (r : Rec F V)
+    (c : Ctl F V) (h : rule (probeReq a r c) σ = .error ∨ rule (probeReq a r c) σ = .panic ∨
+      rule (probeReq a r c) σ = .insufficient) : Offered rule a σ i r c := by
+  intro hd
+  rcases h with h | h | h <;> rw [h] at hd <;> rcases hd with hd | ⟨p, hd, -⟩ <;> cases hd
+
+theorem hidden_is_deny_or_scope [DecidableEq F] {rule : Rule F V} {a : Actor} {σ : Snap F V} {i : Id}
+    {r : Rec F V} {c : Ctl F V} (h : ¬ Offered rule a σ i r c) :
+    rule (probeReq a r c) σ = .deny ∨ ∃ p, rule (probeReq a r c) σ = .scope p ∧ ¬ p i r :=
+  not_not.1 h
+
+/-- `y` keeps every control `x` keeps: `x` a Deny, `y` an error, a panic or `InsufficientScope`, or a wider scope. -/
+def AnsLe (x y : Answer F V) : Prop :=
+  x = .deny ∨ y = .error ∨ y = .panic ∨ y = .insufficient ∨
+    ∃ p p', x = .scope p ∧ y = .scope p' ∧ ∀ i r, p i r → p' i r
+
+theorem controls_mono [DecidableEq F] {rule rule' : Rule F V} (h : ∀ q σ, AnsLe (rule q σ) (rule' q σ))
+    {a : Actor} {σ : Snap F V} {i : Id} {r : Rec F V} {c : Ctl F V} (ho : Offered rule a σ i r c) :
+    Offered rule' a σ i r c := by
+  intro hd
+  apply ho
+  rcases h (probeReq a r c) σ with h | h | h | h | ⟨p, p', hp, hp', hpp⟩
+  · exact Or.inl h
+  all_goals try (rcases hd with hd | ⟨_, hd, -⟩ <;> rw [h] at hd <;> cases hd)
+  rcases hd with hd | ⟨q, hq, hn⟩
+  · rw [hp'] at hd; cases hd
+  · rw [hp'] at hq; cases hq; exact Or.inr ⟨p, hp, fun hpi => hn (hpp _ _ hpi)⟩
+
+/-- The round table 18 probe: hide on ANY refusal (anything but a scope holding the record). -/
+def HidesAny (x : Answer F V) (i : Id) (r : Rec F V) : Prop := ¬ ∃ p, x = .scope p ∧ p i r
+
+/-- A Ledger rule: `InsufficientScope` on writes. -/
+def ledger : Rule ℕ ℕ := fun q _ => if q.op = .create ∨ q.op = .update ∨ q.op = .patch ∨ q.op = .delete ∨
+  q.op = .restore then .insufficient else all
+
+theorem hide_any_loses_step_up :
+    HidesAny (ledger (probeReq 0 r0 .delete) fun _ => none) 1 r0 ∧
+      ledger (delReq 0 r0) (fun _ => none) = .insufficient ∧ Offered ledger 0 (fun _ => none) 1 r0 .delete := by
+  refine ⟨?_, by simp [ledger, delReq], only_deny_hides _ _ _ _ _ _ (Or.inr (Or.inr (by simp [ledger, probeReq])))⟩
+  rintro ⟨p, hp, -⟩; simp [ledger, probeReq] at hp
+
+/-- Control of `absent_exact_delete`: a probe that reads only Deny keeps delete on a record the scope excludes, whose
+real delete is refused. -/
+def hideOdd : Rule ℕ ℕ := fun _ _ => .scope fun i _ => i % 2 = 0
+
+theorem unscoped_probe_breaks_exact :
+    hideOdd (probeReq 0 r0 .delete) (fun _ => none) ≠ .deny ∧
+      ¬ accepts (hideOdd (delReq 0 r0) fun _ => none) 1 (delReq 0 r0) := by
+  refine ⟨by simp [hideOdd], ?_⟩
+  rintro ⟨p, hp, hpo, -⟩; simp [hideOdd] at hp; subst hp; simpa using hpo r0 rfl
+
+/-! ## 4. The Reader memo -/
+
+/-- A memo: what the Reader has read, per id. -/
+abbrev Memo (F V : Type) := Id → Option (Option (Rec F V))
+
+/-- The Reader through the memo: a remembered read, else the snapshot. -/
+def through (m : Memo F V) (σ : Snap F V) : Snap F V := fun i => (m i).getD (σ i)
+
+/-- After a call that read `rs`, the memo remembers what it read. -/
+def fill (m : Memo F V) (σ : Snap F V) (rs : List Id) : Memo F V := fun i =>
+  if i ∈ rs then some ((m i).getD (σ i)) else m i
+
+/-- Calls asked in order through ONE memo over the snapshot `σ`: `ask x ρ` answers call `x` with the Reader `ρ`,
+`reads x` is the ids it reads (declared). -/
+def runMemo {α β : Type} (ask : α → Snap F V → β) (reads : α → List Id) (σ : Snap F V) :
+    Memo F V → List α → List β
+  | _, [] => []
+  | m, x :: xs => ask x (through m σ) :: runMemo ask reads σ (fill m σ (reads x)) xs
+
+/-- The memo agrees with the snapshot. -/
+def Agrees (m : Memo F V) (σ : Snap F V) : Prop := ∀ i v, m i = some v → v = σ i
+
+theorem through_agrees {m : Memo F V} {σ : Snap F V} (h : Agrees m σ) : through m σ = σ := by
+  funext i; unfold through; cases hm : m i with
+  | none => rfl
+  | some v => exact h i v hm
+
+theorem fill_agrees {m : Memo F V} {σ : Snap F V} (h : Agrees m σ) (rs : List Id) : Agrees (fill m σ rs) σ := by
+  intro i v hv; unfold fill at hv; split_ifs at hv
+  · cases hv; rw [← through, through_agrees h]
+  · exact h i v hv
+
+theorem agrees_empty {σ : Snap F V} : Agrees (fun _ => none) σ := fun _ _ h => by cases h
+
+theorem memo_sound_from {α β : Type} {ask : α → Snap F V → β} {reads : α → List Id} {σ : Snap F V} {m : Memo F V}
+    (h : Agrees m σ) (xs : List α) : runMemo ask reads σ m xs = xs.map fun x => ask x σ := by
+  induction xs generalizing m with
+  | nil => rfl
+  | cons x xs ih => simp only [runMemo, List.map_cons, through_agrees h, ih (fill_agrees h _)]
+
+/-- A rule call: its request and the ids its Reader reads. -/
+structure Call (F V : Type) where
+  req : Req F V
+  reads : List Id
+
+/-- One memo per document-building call, over one snapshot: the answers of the unmemoised calls. -/
+theorem memo_sound (rule : Rule F V) (σ : Snap F V) (cs : List (Call F V)) :
+    runMemo (fun c ρ => rule c.req ρ) Call.reads σ (fun _ => none) cs = cs.map fun c => rule c.req σ :=
+  memo_sound_from agrees_empty cs
+
+/-- A batch item: a rule call, then its write. -/
+structure Item (F V : Type) where
+  call : Call F V
+  write : Snap F V → Snap F V
+
+/-- A batch with one memo kept across its items. -/
+def batchMemo (rule : Rule F V) : Snap F V → Memo F V → List (Item F V) → List (Answer F V)
+  | _, _, [] => []
+  | σ, m, it :: its => rule it.call.req (through m σ) :: batchMemo rule (it.write σ) (fill m σ it.call.reads) its
+
+/-- The batch as SERIALIZABLE runs it: each item's rule reads the state after the previous items. -/
+def batchPlain (rule : Rule F V) : Snap F V → List (Item F V) → List (Answer F V)
+  | _, [] => []
+  | σ, it :: its => rule it.call.req σ :: batchPlain rule (it.write σ) its
+
+/-- A record with a parent (field 3 holds the parent's id) is editable while its parent is not locked (field 4 of
+the parent is 1); the rule reads the parent through the Reader. -/
+def lockRule : Rule ℕ ℕ := fun q σ => match q.old with
+  | some o => match o 3 with
+    | some par => if (σ par).bind (· 4) = some 1 then .deny else all
+    | none => all
+  | none => all
+
+def child : Rec ℕ ℕ := fun g => if g = 3 then some 2 else none
+def parentLocked : Rec ℕ ℕ := fun g => if g = 4 then some 1 else none
+
+/-- Snapshot A: record 0 (no parent), record 1 the child of 2, record 2 unlocked; snapshot B: 2 locked. -/
+def σA : Snap ℕ ℕ := fun i => if i = 0 then some (fun _ => none) else if i = 1 then some child else
+  if i = 2 then some (fun _ => none) else none
+def σB : Snap ℕ ℕ := fun i => if i = 2 then some parentLocked else σA i
+
+def lockParent (σ : Snap ℕ ℕ) : Snap ℕ ℕ := fun i => if i = 2 then some parentLocked else σ i
+
+/-- Item 1 edits the parent 2 (reading it) and locks it; item 2 edits the child 1 and reads its parent: the memo
+answers item 2 from the unlocked parent, the batch must see it locked. -/
+def items : List (Item ℕ ℕ) :=
+  [{ call := { req := { actor := 0, op := .patch, old := some (fun _ => none), new := some parentLocked },
+               reads := [2] }, write := lockParent },
+   { call := { req := { actor := 0, op := .patch, old := some child, new := some child }, reads := [2] },
+     write := id }]
+
+theorem memo_unsound_in_write :
+    (batchMemo lockRule σA (fun _ => none) items).getLast? = some all ∧
+      (batchPlain lockRule σA items).getLast? = some .deny := by
+  constructor
+  · simp [batchMemo, items, lockRule, through, fill, child, σA]
+  · simp [batchPlain, items, lockRule, lockParent, child, parentLocked]
+
+/-! ## 5. Page independence: one View, one memo, each record's own rule -/
+
+section Pages
+variable {Rs : Type} [DecidableEq F]
+
+/-- One probe call of a page: the id, the resource whose rule is asked, the control. -/
+abbrev PCall (F V Rs : Type) := Id × Rs × Ctl F V
+
+/-- A built document: each probe call with its answer (offered or not). -/
+abbrev Doc (F V Rs : Type) := List (PCall F V Rs × Prop)
+
+/-- The controls a document shows for id `j`. -/
+def shown (d : Doc F V Rs) (j : Id) : Set (Ctl F V) := {c | ∃ s P, ((j, s, c), P) ∈ d ∧ P}
+
+/-- The application: each id's resource, each resource's rule, declared controls and expansion, and the ids a rule
+call reads (declared). -/
+structure App (F V Rs : Type) where
+  res : Id → Rs
+  rule : Rs → Rule F V
+  cs : Rs → List (Ctl F V)
+  exp : Rs → Rec F V → List Id
+  rd : Rs → Req F V → List Id
+
+/-- How a page is built: the View its rows (`Old`) come from, the View its Reader reads, the resource whose rule
+probes target `j` of entry `i`, whether embedded targets are probed. -/
+structure Build (F V Rs : Type) where
+  rows : Snap F V
+  reads : Snap F V
+  resT : Id → Id → Rs
+  probeT : Bool
+
+/-- z0 after Epic 8: one View for rows and reads, each target probed with its own resource's rule. -/
+def Build.z0 (A : App F V Rs) (σ : Snap F V) : Build F V Rs := ⟨σ, σ, fun _ j => A.res j, true⟩
+
+/-- The answer of a probe call: the row exists and the rule of `s` does not hide the control on it. -/
+def ask (A : App F V Rs) (a : Actor) (rows : Snap F V) (x : PCall F V Rs) (ρ : Snap F V) : Prop :=
+  ∃ r, rows x.1 = some r ∧ ¬ Hides (A.rule x.2.1 (probeReq a r x.2.2) ρ) x.1 r
+
+def readsOf (A : App F V Rs) (a : Actor) (rows : Snap F V) (x : PCall F V Rs) : List Id :=
+  match rows x.1 with
+  | some r => A.rd x.2.1 (probeReq a r x.2.2)
+  | none => []
+
+/-- The embedded targets of entry `i`. -/
+def tgts (A : App F V Rs) (rows : Snap F V) (i : Id) : List Id := ((rows i).map (A.exp (A.res i))).getD []
+
+def entryCalls (A : App F V Rs) (ids : List Id) : List (PCall F V Rs) :=
+  ids.flatMap fun j => (A.cs (A.res j)).map fun c => (j, A.res j, c)
+
+def targetCalls (A : App F V Rs) (B : Build F V Rs) (ids : List Id) : List (PCall F V Rs) :=
+  ids.flatMap fun i => (tgts A B.rows i).flatMap fun j => (A.cs (A.res j)).map fun c => (j, B.resT i j, c)
+
+/-- A page of entries `ids` (a list page; a get is `ids = [j]`) and their embedded targets: every probe through ONE
+memo over the Reader's View; unprobed targets (round table 18's `expand.go`) show every declared control. -/
+def page (A : App F V Rs) (a : Actor) (B : Build F V Rs) (ids : List Id) : Doc F V Rs :=
+  let ps := entryCalls A ids ++ (if B.probeT then targetCalls A B ids else [])
+  ps.zip (runMemo (ask A a B.rows) (readsOf A a B.rows) B.reads (fun _ => none) ps) ++
+    (if B.probeT then [] else (targetCalls A B ids).map fun x => (x, True))
+
+/-- The memo is invisible in a page: every call is answered as on the bare Reader View. -/
+theorem page_eq (A : App F V Rs) (a : Actor) (B : Build F V Rs) (ids : List Id) :
+    page A a B ids =
+      (entryCalls A ids ++ (if B.probeT then targetCalls A B ids else [])).zip
+        ((entryCalls A ids ++ (if B.probeT then targetCalls A B ids else [])).map fun x => ask A a B.rows x B.reads) ++
+      (if B.probeT then [] else (targetCalls A B ids).map fun x => (x, True)) := by
+  unfold page; dsimp only; rw [memo_sound_from agrees_empty]
+
+/-- `j` is on the page: an entry, or a target embedded in one. -/
+def appears (A : App F V Rs) (rows : Snap F V) (ids : List Id) (j : Id) : Prop :=
+  j ∈ ids ∨ ∃ i ∈ ids, j ∈ tgts A rows i
+
+omit [DecidableEq F] in
+theorem mem_zip_map {α β : Type} (g : α → β) (l : List α) (x : α) (y : β) :
+    (x, y) ∈ l.zip (l.map g) ↔ x ∈ l ∧ y = g x := by
+  induction l with
+  | nil => simp
+  | cons z l ih =>
+    simp only [List.map_cons, List.zip_cons_cons, List.mem_cons, Prod.mk.injEq, ih]
+    constructor
+    · rintro (⟨rfl, rfl⟩ | ⟨h, rfl⟩)
+      · exact ⟨Or.inl rfl, rfl⟩
+      · exact ⟨Or.inr h, rfl⟩
+    · rintro ⟨rfl | h, rfl⟩
+      · exact Or.inl ⟨rfl, rfl⟩
+      · exact Or.inr ⟨h, rfl⟩
+
+/-- What z0's page shows for `j`: on the page, a declared control of `j`'s resource, not hidden by its rule in `σ`. -/
+theorem shown_z0 (A : App F V Rs) (a : Actor) (σ : Snap F V) (ids : List Id) (j : Id) :
+    shown (page A a (Build.z0 A σ) ids) j =
+      {c | appears A σ ids j ∧ c ∈ A.cs (A.res j) ∧ ask A a σ (j, A.res j, c) σ} := by
+  ext c
+  unfold page
+  simp only [Build.z0, ite_true, List.append_nil]
+  rw [memo_sound_from agrees_empty]
+  simp only [shown, Set.mem_ofPred_eq, mem_zip_map, entryCalls, targetCalls, appears, List.mem_append,
+    List.mem_flatMap, List.mem_map, Prod.mk.injEq]
+  constructor
+  · rintro ⟨s, P, ⟨(⟨i, hi, c', hc, rfl, rfl, rfl⟩ | ⟨i, hi, k, hk, c', hc, rfl, rfl, rfl⟩), rfl⟩, hP⟩
+    · exact ⟨Or.inl hi, hc, hP⟩
+    · exact ⟨Or.inr ⟨i, hi, hk⟩, hc, hP⟩
+  · rintro ⟨hj | ⟨i, hi, hk⟩, hc, hP⟩
+    · exact ⟨_, _, ⟨Or.inl ⟨j, hj, c, hc, rfl, rfl, rfl⟩, rfl⟩, hP⟩
+    · exact ⟨_, _, ⟨Or.inr ⟨i, hi, j, hk, c, hc, rfl, rfl, rfl⟩, rfl⟩, hP⟩
+
+/-- In one View: a record's controls on a list page (as an entry, or as a target embedded in any entry) are those of
+its get, with the whole page probed through one shared memo and every target with its own resource's rule. -/
+theorem page_independent (A : App F V Rs) (a : Actor) (σ : Snap F V) (ids : List Id) (j : Id)
+    (h : appears A σ ids j) :
+    shown (page A a (Build.z0 A σ) ids) j = shown (page A a (Build.z0 A σ) [j]) j := by
+  rw [shown_z0, shown_z0]
+  ext c
+  simp only [Set.mem_ofPred_eq]
+  exact ⟨fun ⟨_, h2⟩ => ⟨Or.inl (List.mem_singleton_self _), h2⟩, fun ⟨_, h2⟩ => ⟨h, h2⟩⟩
+
+end Pages
+
+/-- Resource 0 (record 0, expands to [1], every write allowed); resource 1 (record 1, `lockRule`). -/
+def appL : App ℕ ℕ ℕ :=
+  { res := fun i => if i = 1 then 1 else 0, rule := fun s => if s = 1 then lockRule else fun _ _ => all,
+    cs := fun _ => [.update], exp := fun s _ => if s = 0 then [1] else [], rd := fun _ _ => [2] }
+
+theorem get1_offered_A : Ctl.update ∈ shown (page appL 0 (Build.z0 appL σA) [1]) 1 := by
+  rw [shown_z0]
+  refine ⟨Or.inl (List.mem_singleton_self _), by simp [appL], child, rfl, ?_⟩
+  rintro (h | ⟨p, hp, hn⟩)
+  · simp [appL, lockRule, probeReq, child, σA, all] at h
+  · simp [appL, lockRule, probeReq, child, σA, all] at hp; subst hp; exact hn trivial
+
+theorem get1_hidden_B : Ctl.update ∉ shown (page appL 0 (Build.z0 appL σB) [1]) 1 := by
+  rw [shown_z0]
+  rintro ⟨-, -, r, hr, ho⟩
+  simp [σB, σA] at hr; subst hr
+  exact ho (Or.inl (by simp [appL, lockRule, probeReq, child, σB, parentLocked]))
+
+/-- Rows from View A, the Reader in View B (probe.md §3): record 1 is hidden on the page, offered by its get in A. -/
+theorem two_views_break_page :
+    Ctl.update ∉ shown (page appL 0 ⟨σA, σB, fun _ j => appL.res j, true⟩ [1]) 1 ∧
+      Ctl.update ∈ shown (page appL 0 (Build.z0 appL σA) [1]) 1 := by
+  refine ⟨?_, get1_offered_A⟩
+  rintro ⟨s, P, hm, hP⟩
+  simp [page, entryCalls, targetCalls, tgts, appL, runMemo, σA] at hm
+  obtain ⟨rfl, hiff⟩ := hm
+  obtain ⟨r, hr, ho⟩ := hiff.1 hP
+  simp [σA] at hr; subst hr
+  exact ho (Or.inl (by simp [lockRule, probeReq, child, through, σB, parentLocked]))
+
+/-- The embedded target probed with its parent's rule: record 1 shows update on the page of 0, not in its get. -/
+theorem parent_rule_breaks_page :
+    Ctl.update ∈ shown (page appL 0 ⟨σB, σB, fun i _ => appL.res i, true⟩ [0]) 1 ∧
+      Ctl.update ∉ shown (page appL 0 (Build.z0 appL σB) [1]) 1 := by
+  refine ⟨?_, get1_hidden_B⟩
+  refine ⟨0, ask appL 0 σB (1, 0, .update) σB, ?_, child, by simp [σB, σA], ?_⟩
+  · rw [page_eq]; simp [entryCalls, targetCalls, tgts, appL, σB, σA]
+  · rintro (h | ⟨p, hp, hn⟩)
+    · simp [appL, all, probeReq] at h
+    · simp [appL, all, probeReq] at hp; subst hp; exact hn trivial
+
+/-- Round table 18: embedded targets not probed; record 1 shows update on the page of 0, not in its get. -/
+theorem unprobed_embed_breaks_page :
+    Ctl.update ∈ shown (page appL 0 ⟨σB, σB, fun _ j => appL.res j, false⟩ [0]) 1 ∧
+      Ctl.update ∉ shown (page appL 0 (Build.z0 appL σB) [1]) 1 :=
+  ⟨⟨1, True, by simp [page, targetCalls, tgts, appL, σB, σA], trivial⟩, get1_hidden_B⟩
+
+/-! ## 6. A move with input -/
+
+section Moves
+variable [DecidableEq F]
+
+/-- The real move `m` (field `f` to `t`, Input `ins`) with input `inp`. -/
+def moveReq (a : Actor) (m : Name) (f : F) (t : V) (ins : List F) (o inp : Rec F V) : Req F V :=
+  { actor := a, op := .patch, action := some m, old := some o, new := some (withInput (moved o f t) ins inp) }
+
+/-- The move with its Input fields unknown (removed), written out here, independently of `probeReq`. -/
+def unknownReq (a : Actor) (m : Name) (f : F) (t : V) (ins : List F) (o : Rec F V) : Req F V :=
+  { actor := a, op := .patch, action := some m, old := some o, new := some (removed (moved o f t) ins) }
+
+/-- An absent input is unknown, for the move `(m, f, To, Input)`: whenever the rule accepts the move with some
+candidate input, it answers the move with the Input fields REMOVED by a scope holding `Old` (the only part of the answer
+`Hides` reads). A property of the rule and the move; the request is written out, not taken from `probeReq`. -/
+def AbsentUnknown (rule : Rule F V) (cands : Set (Rec F V)) (m : Name) (f : F) (t : V) (ins : List F) : Prop :=
+  ∀ a σ i o, (∃ inp ∈ cands, accepts (rule (moveReq a m f t ins o inp) σ) i (moveReq a m f t ins o inp)) →
+    ∃ p, rule (unknownReq a m f t ins o) σ = .scope p ∧ p i o
+
+/-- An absent move control: the rule refuses the move for EVERY candidate input, at that snapshot. The proof needs the
+probe's `New` to be exactly `Old ⊕ {f := To}` with the Input fields removed, and its `Old` the stored record. -/
+theorem move_probe {rule : Rule F V} {cands : Set (Rec F V)} {m : Name} {f : F} {t : V} {ins : List F}
+    (hu : AbsentUnknown rule cands m f t ins) {a : Actor} {σ : Snap F V} {i : Id} {o : Rec F V}
+    (h : ¬ Offered rule a σ i o (.move m f t ins)) :
+    ∀ inp ∈ cands, ¬ accepts (rule (moveReq a m f t ins o inp) σ) i (moveReq a m f t ins o inp) := by
+  intro inp hi ha
+  obtain ⟨p, hp, hpo⟩ := hu a σ i o ⟨inp, hi, ha⟩
+  apply h
+  rintro (hd | ⟨p', hp', hn⟩)
+  · simp only [probeReq, unknownReq] at hd hp; rw [hp] at hd; cases hd
+  · simp only [probeReq, unknownReq] at hp hp'; rw [hp] at hp'; cases hp'; exact hn hpo
+
+/-- The old, too strong form (round 1): over every request and every `ins`, with the scope asked on the `New` too. -/
+def AbsentUnknownAll (rule : Rule F V) (cands : Set (Rec F V)) : Prop :=
+  ∀ (q : Req F V) (σ : Snap F V) (i : Id) (n : Rec F V) (ins : List F),
+    (∃ inp ∈ cands, accepts (rule { q with new := some (withInput n ins inp) } σ) i
+      { q with new := some (withInput n ins inp) }) →
+    accepts (rule { q with new := some (removed n ins) } σ) i { q with new := some (removed n ins) }
+
+/-- Strict's state rule meets the hypothesis for every move whose Input does not contain the guarded field (for the
+move's own field, a declaration refusal of Go). -/
+theorem changeGuarded_absentUnknown [DecidableEq V] (base : Rule F V) (g : F) (legal : Option V → Option V → Prop)
+    [DecidableRel legal] (cands : Set (Rec F V)) (m : Name) (f : F) (t : V) (ins : List F) (hg : g ∉ ins) :
+    AbsentUnknown (changeGuarded base g legal) cands m f t ins := by
+  rintro a σ i o ⟨inp, -, p, hp, hpo, -⟩
+  have hk : withInput (moved o f t) ins inp g = removed (moved o f t) ins g := by simp [removed, withInput, hg]
+  refine ⟨p, ?_, hpo o rfl⟩
+  simp only [moveReq, unknownReq, changeGuarded, Option.bind_some] at hp ⊢
+  simp only [hk] at hp; exact hp
+
+end Moves
+
+/-- `cancel` (name 5) moves field 0 to 9 with Input [2] (the reason). -/
+def cancel : Ctl ℕ ℕ := .move 5 0 9 [2]
+
+/-- The usual z0 rule: a tenant scope (field 7 = 1); `New` not read. -/
+def tenant : Rule ℕ ℕ := fun _ _ => .scope fun _ r => r 7 = some 1
+def rt : Rec ℕ ℕ := fun g => if g = 7 then some 1 else if g = 0 then some 0 else none
+
+theorem tenant_absentUnknown (cands : Set (Rec ℕ ℕ)) (m : Name) (f : ℕ) (t : ℕ) (ins : List ℕ) :
+    AbsentUnknown tenant cands m f t ins := by
+  rintro a σ i o ⟨inp, -, p, hp, hpo, -⟩
+  exact ⟨p, by simpa [tenant, unknownReq] using hp, hpo o rfl⟩
+
+/-- Strict's state rule with the step 0 → 9 (cancel). -/
+def stateMove : Rule ℕ ℕ := changeGuarded (fun _ _ => all) 0 (fun x y => x = some 0 ∧ y = some 9)
+
+theorem stateMove_absentUnknown (cands : Set (Rec ℕ ℕ)) (m : Name) (f t : ℕ) (ins : List ℕ) (h : 0 ∉ ins) :
+    AbsentUnknown stateMove cands m f t ins :=
+  changeGuarded_absentUnknown _ _ _ cands m f t ins h
+
+/-- Controls of the OLD form: the tenant rule and the state rule are not `AbsentUnknownAll`. -/
+theorem tenant_not_absentUnknownAll : ¬ AbsentUnknownAll tenant Set.univ := by
+  intro hu
+  obtain ⟨p, hp, -, hpn⟩ := hu { actor := 0, op := .patch, old := some rt, new := none } (fun _ => none) 1 rt [7]
+    ⟨fun _ => some 1, trivial, fun _ _ => _, rfl, fun o h => by cases h; rfl, fun n h => by cases h; simp [withInput]⟩
+  simp only [tenant, Answer.scope.injEq] at hp; subst hp
+  simpa [removed, withInput] using hpn _ rfl
+
+theorem stateMove_not_absentUnknownAll : ¬ AbsentUnknownAll stateMove Set.univ := by
+  intro hu
+  obtain ⟨p, hp, -⟩ := hu { actor := 0, op := .patch, action := some 5, old := some r0, new := none } (fun _ => none) 1 r0 [0]
+    ⟨fun _ => some 9, trivial, fun _ _ => True, by simp [stateMove, changeGuarded, withInput, r0]; rfl,
+      fun _ _ => trivial, fun _ _ => trivial⟩
+  simp [stateMove, changeGuarded, removed, withInput, r0] at hp
+
+/-- Both offer `cancel` (non-vacuity of the new form's instances). -/
+theorem tenant_offers_cancel : Offered tenant 0 (fun _ => none) 1 rt cancel := by
+  rintro (h | ⟨p, hp, hn⟩)
+  · cases h
+  · simp only [tenant, Answer.scope.injEq] at hp; subst hp; exact hn rfl
+
+theorem stateMove_offers_cancel : Offered stateMove 0 (fun _ => none) 1 r0 cancel := by
+  rintro (h | ⟨p, hp, hn⟩)
+  · simp [stateMove, changeGuarded, cancel, probeReq, removed, withInput, moved, r0, all] at h
+  · simp [stateMove, changeGuarded, cancel, probeReq, removed, withInput, moved, r0, all] at hp; subst hp
+    exact hn trivial
+
+/-- `f ∉ Input` is needed: a cancel whose Input contains its own field 0 is hidden by the state rule (the probe
+removes the status), yet the cancel with input 9 is accepted. -/
+theorem own_field_input_hides_move :
+    ¬ Offered stateMove 0 (fun _ => none) 1 r0 (.move 5 0 9 [0]) ∧
+      accepts (stateMove (moveReq 0 5 0 9 [0] r0 fun _ => some 9) fun _ => none) 1
+        (moveReq 0 5 0 9 [0] r0 fun _ => some 9) := by
+  refine ⟨fun h => h (Or.inl ?_), ⟨fun _ _ => True, ?_, fun _ _ => trivial, fun _ _ => trivial⟩⟩
+  · simp [stateMove, changeGuarded, probeReq, removed, withInput, r0]
+  · simp [stateMove, changeGuarded, moveReq, withInput, r0]; rfl
+
+theorem stateMove_not_absentUnknown_own_field : ¬ AbsentUnknown stateMove Set.univ 5 0 9 [0] := fun hu =>
+  move_probe hu own_field_input_hides_move.1 _ trivial own_field_input_hides_move.2
+
+/-- Reads a missing reason as no reason: Deny a cancel whose reason is missing or empty (0). -/
+def needsReason : Rule ℕ ℕ := fun q _ =>
+  if q.action = some 5 ∧ (q.new.bind (· 2) = none ∨ q.new.bind (· 2) = some 0) then .deny else all
+
+/-- Reads a missing reason as unknown: Deny only a reason that is given and empty. -/
+def reasonUnknown : Rule ℕ ℕ := fun q _ => if q.action = some 5 ∧ q.new.bind (· 2) = some 0 then .deny else all
+
+theorem reasonUnknown_absentUnknown (m : Name) (f t : ℕ) (ins : List ℕ) :
+    AbsentUnknown reasonUnknown Set.univ m f t ins := by
+  rintro a σ i o ⟨inp, -, p, hp, -, -⟩
+  refine ⟨fun _ _ => True, ?_, trivial⟩
+  by_cases h2 : 2 ∈ ins
+  · exact ite_eq_right_iff.2 fun h => by simp [unknownReq, removed, withInput, h2] at h
+  · have hk : removed (moved o f t) ins 2 = withInput (moved o f t) ins inp 2 := by simp [removed, withInput, h2]
+    have hnd : ¬ (some m = some 5 ∧ withInput (moved o f t) ins inp 2 = some 0) := fun hc => by
+      have : reasonUnknown (moveReq a m f t ins o inp) σ = .deny := ite_eq_left_iff.2 fun h => absurd hc h
+      rw [this] at hp; cases hp
+    exact ite_eq_right_iff.2 fun h => absurd (by simpa [unknownReq, hk] using h) hnd
+
+/-- Probing without the input (the reason missing) hides `cancel` for `needsReason`, though a cancel with reason 3
+is accepted. -/
+theorem needs_reason_hides_cancel :
+    ¬ Offered needsReason 0 (fun _ => none) 1 r0 cancel ∧
+      accepts (needsReason (moveReq 0 5 0 9 [2] r0 fun _ => some 3) fun _ => none) 1
+        (moveReq 0 5 0 9 [2] r0 fun _ => some 3) := by
+  refine ⟨fun h => h (Or.inl ?_), ⟨fun _ _ => True, ?_, fun _ _ => trivial, fun _ _ => trivial⟩⟩
+  · simp [needsReason, cancel, probeReq, removed, withInput]
+  · simp [needsReason, moveReq, withInput]; rfl
+
+/-- The hypothesis is needed: `needsReason` is not `AbsentUnknown` for `cancel`. -/
+theorem needsReason_not_absentUnknown : ¬ AbsentUnknown needsReason Set.univ 5 0 9 [2] := fun hu =>
+  move_probe hu needs_reason_hides_cancel.1 _ trivial needs_reason_hides_cancel.2
+
+/-- Non-vacuity of `move_probe`: `reasonUnknown` offers `cancel` on `r0`. -/
+theorem reasonUnknown_offers_cancel : Offered reasonUnknown 0 (fun _ => none) 1 r0 cancel := by
+  rintro (h | ⟨p, hp, hn⟩)
+  · simp [reasonUnknown, cancel, probeReq, removed, withInput, all] at h
+  · simp [reasonUnknown, cancel, probeReq, removed, withInput, all] at hp; subst hp; exact hn trivial
+
+/-- Non-vacuity of the conclusion: a rule refusing every write is `AbsentUnknown` and hides `cancel`, so `move_probe`
+concludes that every input is refused. -/
+theorem denyAll_move_probe : AbsentUnknown (fun _ _ => (.deny : Answer ℕ ℕ)) Set.univ 5 0 9 [2] ∧
+    ¬ Offered (fun _ _ => (.deny : Answer ℕ ℕ)) 0 (fun _ => none) 1 r0 cancel :=
+  ⟨(by rintro _ _ _ _ ⟨_, -, _, hp, -⟩; cases hp), fun h => h (Or.inl rfl)⟩
+
+end Z0Laws.Controls
