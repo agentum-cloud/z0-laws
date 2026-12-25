@@ -1,6 +1,7 @@
 import Z0laws.Replay
 import Z0laws.ApprovalRequest
 import Z0laws.Outbox
+import Z0laws.ModuleWrite
 
 /-!
 # OverridePaths: an override on every path
@@ -36,6 +37,15 @@ Laws.
   path, since each runs `run1` (`paths_inner`: for a Do that begins with the row's write, REST and MCP commit iff the
   row's first run with the rest of the Do as inner requests does; on `/batch` that holds for core's override routes,
   and a module's override is refused, `batchZ_of_one`).
+* A route may carry the mark "my handler asks the rows this action, as the caller, on this record" (`Hd`, `offerZ`).
+  `marked_as_rest`: its control is there exactly where the token holds the row's names and the rows, asked by core, say
+  yes; MCP admits iff REST does; where it is absent REST refuses, for scope or with the rows' no. `hidden_is_refused`: the
+  same of any wider offer. `unmarked_as_before`: with no mark the scope alone decides. `owner_asks_what_core_asks`: core's
+  question (`coreAsk`) and `z0.Allowed` in the owner's own Do are one (`ModuleWrite.only_owner_asks`);
+  `unknown_offers_nothing`; `question_opens_no_write`: a claimed write is refused as before to everybody but its owner. The
+  mark is a promise that only the handler keeps: `core_first_needs_no_promise` (core asks before it calls the handler: then
+  no mark can be false), `deny_one_question_finds_a_false_mark` (one table finds it), `no_refusal_no_difference` (a mount
+  cannot). Witnesses and controls `marks_cases`, `question_cases`.
 * `batch_refuses_module_override`, `batchZ_of_one` (the admission rule): a batch holding an override that is not core's is
   refused 400 before anything runs and has no effect, whatever the token and the rows; a batch that runs holds only
   plain items and core's override routes and answers as `batchX`; a batch of one is REST's answer if admitted, else
@@ -127,10 +137,29 @@ The world the Go must make true (the Go test list):
    the mark), never the module's handler directly. Test: a login narrowed to `users:change_password`, through MCP,
    gets the 204 and one `password_changed` mail row, as on REST; one without the row's name is refused naming it, the
    handler not run.
-2. The offer. The document offers an override's control on the row's scope for the token alone (and not to a visitor),
+2. The offer. Without the mark of 2b the document offers an override's control on the row's scope for the token alone (and not to a visitor),
    never on the question of the row's rules (an `Only` action refuses a client's own request). Test: identity's
    `change_password` and `link`, and `retry_outbox_message`, appear as controls for a token holding their names, and
    MCP runs them; a token without the name gets no control, and REST answers it 403 naming it; a visitor gets none.
+2b. The mark. Core asks for a marked route, and for no other, when it draws a document: the request's own principal with
+   its login, the action, the stored record, an empty body, no handler's mark, as the owner's question passes the claim of
+   `Only` (`AsOnlyOwner`: read by questions alone), in the document's own View. Offered: the scope and a yes. A no, a rule
+   that errs and rows that do not decide offer nothing; an error of the database is the read's. A no that only a stronger
+   login lifts is REST's 401: it may stay offered (`hidden_is_refused`), as every other control is then; hidden, the
+   person never meets the challenge. A visitor gets none, unasked.
+   A FALSE mark widens nothing: the route does not read it. A handler that does not ask, or asks as itself, as another, about
+   another action or record, or with what the body gives, has its control hidden where it works, or offered where it refuses
+   (`marks_cases`). Best, core asks the same question in the route before it calls the handler: then what is hidden is
+   refused whatever the handler does, and the handler's own question in its Do stays, for what changes in between. Without
+   that the promise is the author's.
+   The start can refuse a mark on a route that is no action of a record, that is `NoControl` or that declares a `Body` (its
+   question may need it). It cannot see whether the handler asks: nothing is asked at a mount. A test can: a table that
+   refuses this person this action on this record and nothing else, in which the route otherwise answers 2xx: the call must
+   be refused with nothing written, and with that row gone answer 2xx. It is one test for each marked route, and it speaks for
+   the requests it makes.
+   Tests: a marked route with a yes, a no, undecided rows, a rule that errs, a token without the scope: the control, and the
+   answers of REST and MCP; an unmarked route whose handler writes under rows that name it is offered as before; drawing the
+   document writes nothing, and `PATCH` and the client's own question of the action are refused as before.
 3. The admission rule. `/batch` admits an override item only of core's own override routes (the outbox moves `retry` and
    `discard`; the bulk requeue is a batch of retries); a module's override (a Route of a handler's `Only`, a Do-based
    override) is refused 400 before any item runs: no `AsOperation`, no handler, no Do (`batch_refuses_module_override`).
@@ -403,6 +432,208 @@ theorem batch_cases :
       [(2, .move "retry"), (2, .move "discard")] ∧
     batchOnce rowsAll tokRetry (7, 0) bulk = .ok := by
   decide
+
+/-! ### A route marked "my handler asks the rows this action, as the caller, on this record" -/
+
+section Marked
+
+variable {Q : Type}
+
+/-- What the code of an override does: the question it asks the rows before its Do (`none`: it asks none), refusing on a
+no, and its Do. A question names who asks, the action, the record and what the body gives. -/
+structure Hd (Q : Type) where
+  asks : Option Q
+  d : DoAs
+
+/-- The route: `AsOperation`, then the handler's question on the rows' answers `J`, then its Do. -/
+def hRun (J : Q → Bool) (rows : InReq → Bool) (tok : Tok) (who : Who) (o : Outer) (h : Hd Q) : TxR :=
+  if allHeld tok o.names && !h.asks.all J then .denied else overrideRun rows tok who o h.d
+
+def hEff (J : Q → Bool) (rows : InReq → Bool) (tok : Tok) (who : Who) (o : Outer) (h : Hd Q) : List InReq :=
+  if hRun J rows tok who o h = .ok then h.d.ws else []
+
+/-- z0's offer: the row's scope for the token; and on a marked route the rows' yes to `q`, which core asks itself: the
+request's principal, the action, the record of the document, no body. -/
+def offerZ (marked : Bool) (J : Q → Bool) (tok : Tok) (o : Outer) (q : Q) : Bool :=
+  offerOv tok o && (!marked || J q)
+
+/-- MCP runs the same route, for a control that is offered. -/
+def mcpH (offer : Bool) (J : Q → Bool) (rows : InReq → Bool) (tok : Tok) (who : Who) (o : Outer) (h : Hd Q) : Option TxR :=
+  if offer then some (hRun J rows tok who o h) else none
+
+theorem hRun_lacks {J : Q → Bool} {rows : InReq → Bool} {tok : Tok} {who : Who} {o : Outer} {h : Hd Q}
+    (hs : allHeld tok o.names = false) :
+    hRun J rows tok who o h = .insufficient (o.names.filter fun n => !holds tok n) := by
+  simp [hRun, overrideRun, overrideWith, hs]
+
+/-- Rule: "nothing that works is hidden": where the mark is true (the handler asks `q`), an offer that shows at least what
+the scope and a yes allow hides only what REST refuses, with nothing committed. An offer may be wider: a no that a stronger
+login lifts may stay offered. -/
+theorem hidden_is_refused (J : Q → Bool) (rows : InReq → Bool) (tok : Tok) (who : Who) (o : Outer) (h : Hd Q) (q : Q)
+    (ht : h.asks = some q) (offer : Bool) (hw : offerZ true J tok o q = true → offer = true) (hn : offer = false) :
+    hRun J rows tok who o h ≠ .ok ∧ hEff J rows tok who o h = [] ∧ mcpH offer J rows tok who o h = none := by
+  have h0 : hRun J rows tok who o h ≠ .ok := by
+    cases hs : allHeld tok o.names
+    · rw [hRun_lacks hs]; simp
+    · have hj : J q = false := by
+        cases hj : J q
+        · rfl
+        · rw [hw (by simp [offerZ, offerOv, hs, hj])] at hn; cases hn
+      simp [hRun, hs, ht, hj]
+  exact ⟨h0, by simp [hEff, h0], by simp [mcpH, hn]⟩
+
+/-- Rule (`mcp_as_rest` for a marked route): the control is there exactly where the token holds the row's names and the rows
+say yes; MCP admits iff REST does; and where the control is absent REST refuses: for scope, or with the rows' own no. -/
+theorem marked_as_rest (J : Q → Bool) (rows : InReq → Bool) (tok : Tok) (who : Who) (o : Outer) (h : Hd Q) (q : Q)
+    (ht : h.asks = some q) :
+    (offerZ true J tok o q = true ↔ allHeld tok o.names = true ∧ J q = true) ∧
+    (mcpH (offerZ true J tok o q) J rows tok who o h = some .ok ↔ hRun J rows tok who o h = .ok) ∧
+    (mcpH (offerZ true J tok o q) J rows tok who o h = none →
+      hRun J rows tok who o h = .insufficient (o.names.filter fun n => !holds tok n) ∨
+        hRun J rows tok who o h = .denied) := by
+  refine ⟨by simp [offerZ, offerOv], ?_, fun hn => ?_⟩
+  · cases ho : offerZ true J tok o q
+    · have := (hidden_is_refused J rows tok who o h q ht _ (fun h => h) ho).1
+      simp [mcpH, this]
+    · simp [mcpH]
+  · cases hs : allHeld tok o.names
+    · exact Or.inl (hRun_lacks hs)
+    · cases hj : J q
+      · right; simp [hRun, hs, ht, hj]
+      · simp [mcpH, offerZ, offerOv, hs, hj] at hn
+
+/-- Rule: "without a mark nothing changes": the offer is the scope's alone, whatever the rows say, and a handler that asks
+nothing runs as `overrideRun`, so `mcp_as_rest` is its law. -/
+theorem unmarked_as_before (J : Q → Bool) (rows : InReq → Bool) (tok : Tok) (who : Who) (o : Outer) (d : DoAs) (q : Q) :
+    offerZ false J tok o q = offerOv tok o ∧ hRun J rows tok who o ⟨none, d⟩ = overrideRun rows tok who o d := by
+  simp [offerZ, hRun]
+
+/-- The mark kept by core: on a marked route core asks `q` before it calls the handler. -/
+def coreFirst (marked : Bool) (J : Q → Bool) (rows : InReq → Bool) (tok : Tok) (who : Who) (o : Outer) (q : Q) (h : Hd Q) :
+    TxR :=
+  if allHeld tok o.names && marked && !J q then .denied else hRun J rows tok who o h
+
+/-- Rule: "a mark that core keeps cannot be false": whatever the handler asks, or if it asks nothing, a control that is not
+offered is refused on the route; and to a handler whose mark is true, and to an unmarked one, core's question changes
+nothing. -/
+theorem core_first_needs_no_promise (J : Q → Bool) (rows : InReq → Bool) (tok : Tok) (who : Who) (o : Outer) (q : Q)
+    (h : Hd Q) :
+    (offerZ true J tok o q = false → coreFirst true J rows tok who o q h ≠ .ok) ∧
+    (h.asks = some q → coreFirst true J rows tok who o q h = hRun J rows tok who o h) ∧
+    coreFirst false J rows tok who o q h = hRun J rows tok who o h := by
+  refine ⟨fun ho => ?_, fun ht => ?_, by simp [coreFirst]⟩
+  · cases hs : allHeld tok o.names
+    · simp only [coreFirst, hs, Bool.false_and, Bool.false_eq_true, ite_false]; rw [hRun_lacks hs]; simp
+    · have hj : J q = false := by simpa [offerZ, offerOv, hs] using ho
+      simp [coreFirst, hs, hj]
+  · cases hs : allHeld tok o.names <;> cases hj : J q <;> simp [coreFirst, hRun, hs, hj, ht]
+
+/-- What a test can find: rows that say no to `q` and yes to every other question, in a setting where the Do itself passes.
+Under them the route refuses exactly when the handler asks `q`: one that asks nothing, or asks as another, about another
+action or another record, answers 2xx. -/
+theorem deny_one_question_finds_a_false_mark [DecidableEq Q] (rows : InReq → Bool) (tok : Tok) (who : Who) (o : Outer)
+    (h : Hd Q) (q : Q) (hok : overrideRun rows tok who o h.d = .ok) :
+    hRun (fun x => decide (x ≠ q)) rows tok who o h = .denied ↔ h.asks = some q := by
+  have hs : allHeld tok o.names = true := by
+    by_contra hs; simp [overrideRun, overrideWith, hs] at hok
+  cases ha : h.asks with
+  | none => simp [hRun, ha, hok]
+  | some x =>
+    by_cases hx : x = q
+    · simp [hRun, hs, ha, hx]
+    · simp [hRun, hs, ha, hx, hok]
+
+/-- What a mount cannot find: where the rows refuse nothing, and a mount has no rows and nobody who asks, every handler of
+one Do is the same route. -/
+theorem no_refusal_no_difference (rows : InReq → Bool) (tok : Tok) (who : Who) (o : Outer) (d : DoAs) (a b : Option Q) :
+    hRun (fun _ => true) rows tok who o ⟨a, d⟩ = hRun (fun _ => true) rows tok who o ⟨b, d⟩ := by
+  cases a <;> cases b <;> simp [hRun]
+
+/-- The question as the tests put it: who asks, about which record. -/
+abbrev Ask := Who × ℕ
+/-- Person `(7, 0)` on record 1; the module itself on it. -/
+def qCaller : Ask := ((7, 0), 1)
+def qModule : Ask := ((0, 7), 1)
+
+/-- Witnesses and controls, on identity's `oPw` and its Do, whose writes the rows allow the handler:
+1. a true mark: with the rows' yes the control is there and REST and MCP answer 2xx; with their no it is not and REST
+refuses;
+2. control `offerByQuestion` on an UNMARKED route: the handler asks nothing and writes under rows that name the handler,
+which say no to the person's question; REST does it, and an offer by the question hides it; z0's offers it;
+3. a FALSE mark, a handler that asks nothing: the control is hidden and REST does it; where core asks first REST refuses;
+4. a FALSE mark, a handler that asks as the module: hidden though it works, or offered though it is refused. -/
+theorem marks_cases :
+    let honest : Hd Ask := ⟨some qCaller, dPw (7, 0)⟩
+    let silent : Hd Ask := ⟨none, dPw (7, 0)⟩
+    let itself : Hd Ask := ⟨some qModule, dPw (7, 0)⟩
+    let no : Ask → Bool := fun _ => false
+    let yes : Ask → Bool := fun _ => true
+    let only (q : Ask) : Ask → Bool := fun x => decide (x = q)
+    (offerZ true yes tokPw oPw qCaller = true ∧ hRun yes rowsAll tokPw (7, 0) oPw honest = .ok ∧
+      mcpH (offerZ true yes tokPw oPw qCaller) yes rowsAll tokPw (7, 0) oPw honest = some .ok ∧
+      offerZ true no tokPw oPw qCaller = false ∧ hRun no rowsAll tokPw (7, 0) oPw honest = .denied) ∧
+    (offerZ false no tokPw oPw qCaller = true ∧ hRun no rowsAll tokPw (7, 0) oPw silent = .ok ∧
+      offerByQuestion (no qCaller) tokPw oPw = false) ∧
+    (offerZ true no tokPw oPw qCaller = false ∧ hRun no rowsAll tokPw (7, 0) oPw silent = .ok ∧
+      coreFirst true no rowsAll tokPw (7, 0) oPw qCaller silent = .denied) ∧
+    (offerZ true (only qModule) tokPw oPw qCaller = false ∧ hRun (only qModule) rowsAll tokPw (7, 0) oPw itself = .ok ∧
+      offerZ true (only qCaller) tokPw oPw qCaller = true ∧
+      hRun (only qCaller) rowsAll tokPw (7, 0) oPw itself = .denied) := by
+  decide
+
+end Marked
+
+/-! #### The question itself: `Handler.Only` stays as it is -/
+
+section CoreAsk
+
+variable {St W : Type}
+
+/-- The question core asks for a document: the token's scope and the rows, on the request of the login `v` as its verifier
+gave it, with no handler's mark, the action as if nobody claimed it. Not the write path: `guarded`, which every write
+meets, asks `Only` first. It answers and leaves no state. -/
+def coreAsk (rows : ModuleWrite.Stage St W) (scope : ModuleWrite.Req → W → Bool) (t : ℕ) (v : ModuleWrite.Prin) (s : St)
+    (w : W) : Bool :=
+  scope (ModuleWrite.loginReq t v) w && ModuleWrite.judge [rows] (ModuleWrite.loginReq t v) none s w
+
+/-- Rule: "the mark says what `z0.Allowed` does": the owner of the action that asks about it in its own `AsHandlerFor` Do,
+for the principal of the request, gets on the same store exactly core's answer (`ModuleWrite.only_owner_asks`). -/
+theorem owner_asks_what_core_asks (r : ModuleWrite.Reg) (t : ℕ) (o : ModuleWrite.Only) (res op : W → ℕ)
+    (act : W → Option ℕ) (rows : ModuleWrite.Stage St W) (scope : ModuleWrite.Req → W → Bool) (h : ModuleWrite.Handle)
+    (p v : ModuleWrite.Prin) (c : ModuleWrite.DoCtx) (s : St) (w : W)
+    (hc : ModuleWrite.startDo r t (some v) (.asModuleFor h p) = some c)
+    (hown : ModuleWrite.owners o res op act w ≠ []) (hall : ∀ m ∈ ModuleWrite.owners o res op act w, m = h.name)
+    (who : ModuleWrite.Prin) (ha : ModuleWrite.actsFor c.q who = true) (hr : ModuleWrite.recOk c.recd who = true) :
+    ModuleWrite.allowedFor o res op act rows scope t c who s w = coreAsk rows scope t v s w :=
+  (ModuleWrite.only_owner_asks r t o res op act rows scope h p (some v) c s w hc hown hall).2.2 v rfl who ha hr
+
+/-- Rule: "an unknown answer offers nothing": rows that do not decide are a no. -/
+theorem unknown_offers_nothing (rows : ModuleWrite.Stage St W) (scope : ModuleWrite.Req → W → Bool) (t : ℕ)
+    (v : ModuleWrite.Prin) (s : St) (w : W) (hu : rows (ModuleWrite.loginReq t v) none s w = none) :
+    coreAsk rows scope t v s w = false := by
+  simp [coreAsk, ModuleWrite.judge, hu]
+
+/-- Rule: "the question loosens nothing": whatever it answers, a write of a claimed action is refused to every request that
+does not carry the mark of its owner, before the rows are asked. -/
+theorem question_opens_no_write (o : ModuleWrite.Only) (res op : W → ℕ) (act : W → Option ℕ)
+    (rows : ModuleWrite.Stage St W) (q : ModuleWrite.Req) (via : Option W) (s : St) (w : W)
+    (hown : ∃ m ∈ ModuleWrite.owners o res op act w, q.handler ≠ some m) :
+    ModuleWrite.guarded o res op act rows q via s w = false := by
+  obtain ⟨m, hm, hq⟩ := hown
+  have : (ModuleWrite.owners o res op act w).all (fun m => decide (q.handler = some m)) = false := by
+    simp only [List.all_eq_false, decide_eq_true_eq]; exact ⟨m, hm, hq⟩
+  simp [ModuleWrite.guarded, ModuleWrite.judge, ModuleWrite.onlyStage, this]
+
+/-- Witness and control: `rebase` is claimed by module 7. The admin's login gets core's yes from a row on the admin, and
+the admin's own write of it stays refused. A row on module 7's mark alone gives core no yes: the question carries no mark,
+so a route whose handler works by such a row is not to be marked. -/
+theorem question_cases :
+    coreAsk ModuleWrite.aliceRows (fun _ _ => true) 5 ModuleWrite.admMfa 0 ModuleWrite.eR = true ∧
+      ModuleWrite.guarded ModuleWrite.oOnly ModuleWrite.OW.res ModuleWrite.OW.op ModuleWrite.OW.act ModuleWrite.aliceRows
+        (ModuleWrite.loginReq 5 ModuleWrite.admMfa) none 0 ModuleWrite.eR = false ∧
+      coreAsk ModuleWrite.markRows (fun _ _ => true) 5 ModuleWrite.admMfa 0 ModuleWrite.eR = false := by decide
+
+end CoreAsk
 
 /-! ### The isolation rule: one transaction per batch, one isolation per batch -/
 
