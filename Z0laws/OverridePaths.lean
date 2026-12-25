@@ -143,15 +143,20 @@ The world the Go must make true (the Go test list):
    MCP runs them; a token without the name gets no control, and REST answers it 403 naming it; a visitor gets none.
 2b. The mark. Core asks for a marked route, and for no other, when it draws a document: the request's own principal with
    its login, the action, the stored record, an empty body, no handler's mark, as the owner's question passes the claim of
-   `Only` (`AsOnlyOwner`: read by questions alone), in the document's own View. Offered: the scope and a yes. A no, a rule
-   that errs and rows that do not decide offer nothing; an error of the database is the read's. A no that only a stronger
-   login lifts is REST's 401: it may stay offered (`hidden_is_refused`), as every other control is then; hidden, the
-   person never meets the challenge. A visitor gets none, unasked.
+   `Only` (`AsOnlyOwner`: read by questions alone), in the document's own View. The context that carries the pass of `Only`
+   is the question's alone; the handler gets the request's own. Offered: the scope and a yes, or a no that only a stronger
+   login lifts (REST's 401; `hidden_is_refused` allows it, and hidden, the person would never meet the challenge). Any
+   other no, a rule that errs and rows that do not decide offer nothing; an error of the database is the read's. A
+   visitor gets none, unasked.
    A FALSE mark widens nothing: the route does not read it. A handler that does not ask, or asks as itself, as another, about
    another action or record, or with what the body gives, has its control hidden where it works, or offered where it refuses
-   (`marks_cases`). Best, core asks the same question in the route before it calls the handler: then what is hidden is
-   refused whatever the handler does, and the handler's own question in its Do stays, for what changes in between. Without
-   that the promise is the author's.
+   (`marks_cases`). So core asks the same question in the route before it calls the handler: what is hidden is then refused
+   whatever the handler does, and the handler's own question in its Do stays, for what changes in between.
+   Core reads the stored record first: none, or one the caller's get refuses, is the 404 of core's own actions. Only then
+   is a no the 403, or the 401 of a stronger login. Test: an unknown id and an unreadable record answer alike.
+   On a marked route both questions, core's and the owner's, are asked with the request's citation checked read-only, as a
+   get binds it; the first write still binds and uses it. Until that is so, a marked action gives no word that it waits for
+   an approval. Test: item 7's cited run on a marked route.
    The start can refuse a mark on a route that is no action of a record, that is `NoControl` or that declares a `Body` (its
    question may need it). It cannot see whether the handler asks: nothing is asked at a mount. A test can: a table that
    refuses this person this action on this record and nothing else, in which the route otherwise answers 2xx: the call must
