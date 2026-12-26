@@ -30,6 +30,7 @@ import Z0laws.Compile
 import Z0laws.Grants
 import Z0laws.Approval
 import Z0laws.Kinds
+import Z0laws.FirstRules
 import Z0laws.Seams
 import Z0laws.Files
 import Z0laws.Flow

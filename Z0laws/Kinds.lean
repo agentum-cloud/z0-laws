@@ -2174,7 +2174,7 @@ D8. The hand-over (`declare_acts`): a new set puts in force, at its commit, new 
     decision_version and the five flow resources), and only those; the old owner keeps the account and loses
     management at the commit. Tests: `Z0_OWNER=bob@` after ann: the seven tables name Bob; Ann's management write is 403 and her account works;
     Bob verifies and manages.
-D9. Not modelled (the model has one document), so the test alone carries it: a new set leaves the app's `WithSeed`
+D9. Not modelled here (the model has one document; `FirstRules.handover_moves_core_only` has the others): a new set leaves the app's `WithSeed`
     tables and every API-written table (rows and versions) as they were; `WithSeed` tables are seeded only by a
     first-ever declaration (no decision ever existed). Test: in D8's run, the seed and API tables stay.
 D8/D9 seed line. Every table a declaration puts in force (the owners' seven in D8, the `WithSeed`
