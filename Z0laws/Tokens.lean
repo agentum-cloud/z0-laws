@@ -7,7 +7,8 @@ and scripts). The database keeps only `sha256(token)`; the Verifier dispatches o
 refused before any query), then runs ONE indexed SELECT by the digest, with no cache. A login issues an access and a
 refresh token in a fresh family. `POST /token` rotates a refresh token: the old one is marked used by
 `UPDATE … SET used_at = now() WHERE digest = $1 AND used_at IS NULL` and a new pair is issued into the same family,
-with the same actor, scopes and audiences. A used refresh token presented again revokes its whole family (the theft
+with the same actor, scopes and audiences (a login, which no client holds, takes the module's list of today: the same scopes while the list
+is the same, see "Not modelled"). A used refresh token presented again revokes its whole family (the theft
 detector of RFC 9700 §2.2.2): at once, with no time test, for a public client and a login family; only AFTER a grace
 (10 s) when presented by an authenticated confidential client, inside which it is only refused (a client retrying a
 lost response). `POST /revoke` revokes the family of the token it is given. `POST /keys` mints a key for the caller: the
@@ -133,7 +134,7 @@ What the Go must satisfy (each a hypothesis or a statement of the model, and a t
   authenticated a confidential client (`reuseHit`); the revoke of the family commits even though the answer is
   `invalid_grant`; the read of the presented refresh row is by digest WHATEVER its `deleted_at` when `used_at` is
   set (`found`; `use_deleted_blinds_reuse`);
-- [ ] a rotated pair copies the parent's actor, scopes and audiences (no `resource` narrowing is modelled: a narrower
+- [ ] a rotated pair copies the parent's actor, scopes and audiences; the scopes of a login's own family are `c.grant` as it is now (no `resource` narrowing is modelled: a narrower
   audience keeps the law, a wider one breaks it);
 - [ ] `POST /keys` reads the principal of an ACCESS token (`Claims["token_kind"]`), the key's actor is
   `Principal.Actor`, and a scope or audience outside the caller's is a 403 (refused, not intersected);
@@ -151,7 +152,8 @@ What the Go must satisfy (each a hypothesis or a statement of the model, and a t
 - [ ] the OTP guess is one statement (id, email, purpose, unused, unexpired, attempts < 3, in
   the WHERE; the attempt counted and the code judged together).
 
-Not modelled: SHA-256 and the randomness of `crypto/rand` (the digest is an injective key: the hypothesis `hinj`;
+Not modelled: `c.grant` that grows from one release to the next (a login's pair is then wider than its parent and still
+within `c.grant`, which is what `no_escalation` bounds; a client's family is never widened); SHA-256 and the randomness of `crypto/rand` (the digest is an injective key: the hypothesis `hinj`;
 the bodies are inputs of the events); the clock (an event carries its time, and nothing orders them: the laws hold for
 any times); the database retry on 40001 (SERIALIZABLE makes the committed events a serial order, which `run` is; two
 rotations that read one snapshot are `concurrent_refresh_one_wins`); `last_used_at` (a write at most once a minute, a
@@ -1555,7 +1557,7 @@ theorem key_never_mints {c : Conf} {H : Token → Digest} {s : St} {t : Time} {t
   simp [step, mintW, hv, hk]
 
 /-- Law 5, "a rotated pair has its parent's scopes": a rotation's new rows carry the parent's actor, scopes and
-audiences, in its family. -/
+audiences, in its family. For a login's own family it says so of the scopes while the module's list is the same. -/
 theorem rotate_keeps_grant {g : Option Bool} {c : Conf} {H : Token → Digest} {s s' : St} {t : Time} {d : Digest}
     {r : Row} {ba br : Token} (h : rotateW g c H s t d r ba br = some s') :
     ∃ x y, s'.rows = s.rows.map (markUsed d t) ++ [x, y] ∧ x.kind = .access ∧ y.kind = .refresh ∧

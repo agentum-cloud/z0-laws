@@ -7,7 +7,8 @@ import Z0laws.Otp
 An invitation (`invitation`, identity's resource) is `(id, email, state, expires_at, sent_at, token_hash)`; it stores no user id (Go dropped
 `invitation.user_id`; the model's `accUser` is a ghost).
 `state` is `pending`, `accepted`, `expired` or `revoked`; the only creation is `create` (pending, `expires_at` set by the
-Hook). A seed flow's `send` mints the token (32 bytes of crypto/rand), keeps `token_hash = H(token)` and creates the
+Hook). After the commit of the create the module's own handler runs `send` (the event is delivered at least once; a record that is sent or not
+`pending` is passed over): it mints the token (32 bytes of crypto/rand), keeps `token_hash = H(token)` and creates the
 mail record whose Secret member holds the token until the mail handler delivers it (`deliver`). `revoke` and `expire`
 leave `pending` and null the hash. `accept` is `POST /invitations/accept {token}`, with a `password` or none, public,
 judged only by identity's
@@ -133,14 +134,15 @@ What the Go and PostgreSQL must do (the Go test list):
 - [ ] a known unverified user: the password set before the proof is deleted and every token and key of the user ends
   (`accept_is_proof_clear`, `accept_ends_credentials`); `accept` is in identity's `Only` and `Confirms`: core's
   `/invitations/{id}/accept` is 403 whatever the rows; the instance of `ConfirmFact.only_effect_kept` is the `ConfirmFact` test.
-- [ ] `send` is judged by the seed flow's id only and refuses a record that is not `pending` (`send` on another record
+- [ ] `send` is judged by the row of the module's handler only and refuses a record that is not `pending` (`send` on another record
   has no row: the model lets a second `send` replace the hash; the Go refuses it with `sent_at` set); `revoke` and `expire`
   null the hash; `create` refuses an id taken (a uuid never is) and sets `expires_at = At + identity.invite.ttl`.
 - [ ] the user ids, the invitation ids and the tokens are random (uuid v4, 256 bits): a presented token never equals a
   drawn one (the hypothesis of `token_ni`).
 
 Not modelled: the hash of a password and its time; the client's sign-up mode; an accept that also links a sign-in of
-another provider (Accounts.lean); the page; the throttle (Throttle.lean); the seed flow's own run and its wait (FlowWait.lean); the mail's delivery
+another provider (Accounts.lean); the page; the throttle (Throttle.lean); the seed flow's own run and its wait (FlowWait.lean); the delivery
+of the create's event to the handler that sends (a repeated `send` is in the model); the mail's delivery
 guarantees and the resend (a new invitation: a new record, a new token); `email_key` folding; SHA-256; timing beyond
 the answer; the SERIALIZABLE retry (the run is the serial order of committed requests); the instance of ConfirmFact
 (`ConfirmFact`'s law, `only_effect_kept` and `rows_judge_the_rest`, applies to the move `accept`, which is the engine's).
