@@ -134,6 +134,37 @@ Laws:
   Input of a move: the probe removes the Inputs, so such a row is unknown and the document has no word, while the 403 of
   the real move has; a request asked on two records at once: `word_tells_nothing_new` is of one question.
 
+* What the document says of a step that the rows refuse (the member `_refused`, `refusedDoc`): the bare word that the step is
+  refused, and the row that refuses it. `told_same` is of ONE row, and `word_tells_nothing_new` of the word that a step
+  waits; neither says anything of this one. `refused_tells_nothing_new`: the member is a function of the told facts alone,
+  its absence included, whatever the untold ones are; no refusal is compared, so a reader who never sent the request learns
+  no more than one who computes. `refused_is_so`: where it says a step is refused, it is refused at every point with the same
+  told facts, and the rows named are the ones that a 403 there names; `refused_write`: so the write itself is refused, on the
+  stored record too when the probe judged the masked one, PROVIDED the same facts are told on both. A document may leave out
+  the word that names no row, and have a step only where it is refused by told facts AND its row may be named: that is
+  `Option.join` of `refusedDoc`, so both laws hold of it as they stand (the first by `congrArg Option.join`, the second with
+  `s = some ns`). The votes on a request that the read cites are told in this model (`When.vote`), the same in both worlds.
+  The rule: the word is given where the told facts alone make a deny row TRUE or every allow row FALSE
+  (`refusedTold`); the row where every row that decides which one is named is told (`nameTold`: the deny rows up to the one
+  that is TRUE; all rows when none is). Controls: `refusal_as_judged_tells` (the word as the probe's refusal has it, left out
+  where a row could not be judged: it tells a hidden count, also where the 403 of the two worlds is one and the same, and
+  that a hidden field is NULL), `row_guards_needed` (the deny rows `nameTold` asks), `unjudged_step_lies` (the word on a row
+  that could not be judged), `input_told_lies`, `told_by_the_masked_record_lies`, `any_record_named_tells` (both records, and
+  the allow rows `nameTold` asks). Witnesses `told_rows_are_named`,
+  `refused_with_no_row_named`, `step_back_is_refused`.
+  For Go (each a test):
+  - the word and the row are asked of the told facts, never of the refusal the probe got: not its code, not whether a row
+    could be judged. The refusal may only be read where the document shows it already (no control, no `_approvable`);
+  - a write is asked on two records (the one it leaves, the stored one): it is refused when ONE of them is, by told facts; a
+    row is named only when it is told on BOTH, and is then the one the 403 of the write names. A document that has a step
+    only with its row asks both questions still: "may be named" alone puts a step on a row that could not be judged;
+  - which facts are told is one answer for the masked record, the stored one and the one the write leaves: what the get
+    showed. The mask is not asked again of a masked or a moved record;
+  - an input that counts the votes on the cited request is told only where the caller may list them all; else it is a fact
+    that is not told;
+  - an input of the action is not told: the probe leaves it out and the request brings it;
+  - a test that cannot be answered gives no word, and is not a word with no row.
+
 Assumed, not proved (the implementation's tasks): the Go probe's Request is `probeReq`'s (delete and restore: the real
 request); the probe is asked in the View the document is built from, before Secrets are hidden; the memo lives in a
 read-only View only (no memo in `Do`); a recovered panic is an answer like an error; the declared read set of a call
@@ -1217,6 +1248,12 @@ def When.Agree (x y : Pt F V) : When F V → Prop
   | .and a b | .or a b => a.Agree x y ∧ b.Agree x y
   | .not a => a.Agree x y
 
+theorem agree_symm {x y : Pt F V} : ∀ w : When F V, w.Agree x y → w.Agree y x
+  | .fact _ _, h => fun t => (h t).symm
+  | .vote _, _ => trivial
+  | .and a b, h | .or a b, h => ⟨agree_symm a h.1, agree_symm b h.2⟩
+  | .not a, h => agree_symm a h
+
 /-- The told facts settle the condition: it has no other, or they alone make it TRUE or FALSE. -/
 def When.told (v : Votes) (x : Pt F V) (w : When F V) : Bool := !w.untold || (w.blind v x).isSome
 
@@ -1314,6 +1351,21 @@ theorem told_same (v : Votes) {x y : Pt F V} {w : When F V} (ha : w.Agree x y) (
   · exact at_agree v w ha h
   · obtain ⟨b, hb⟩ := Option.isSome_iff_exists.1 h
     rw [blind_sound v x w b hb, blind_sound v y w b (by rw [← blind_agree v w ha]; exact hb)]
+
+theorem named_congr {T : List (Row F V)} {val val' : Row F V → Option Bool} (h : ∀ w ∈ T, val w = val' w) :
+    named T val = named T val' := by
+  have hf : ∀ (p : Row F V → Option Bool → Bool), T.findIdx? (fun w => p w (val w)) = T.findIdx? (fun w => p w (val' w)) :=
+    fun p => by
+      induction T with
+      | nil => rfl
+      | cons w T ih =>
+        simp only [List.findIdx?_cons, h w List.mem_cons_self, ih fun w' hw' => h w' (List.mem_cons_of_mem _ hw')]
+  have hy : (T.any fun w => w.allow && val w == some true) = T.any fun w => w.allow && val' w == some true :=
+    Bool.eq_iff_iff.2 (by
+      simp only [List.any_eq_true]
+      exact exists_congr fun w => and_congr_right fun hw => by rw [h w hw])
+  unfold named
+  rw [hf fun w v => !w.allow && v == some true, hf fun w v => !w.allow && v == none, hf fun w v => w.allow && v == none, hy]
 
 theorem named_pass {T : List (Row F V)} {val : Row F V → Option Bool} : named T val = .pass ↔ holds T val = true := by
   unfold named
@@ -1422,6 +1474,179 @@ theorem own_writers_test_names_nobody (own W W' : List ℕ) (h : W ≠ []) (h' :
   refine Bool.eq_iff_iff.2 ?_
   simp only [List.any_eq_true, decide_eq_true_eq]
   exact exists_congr fun a => and_congr_right fun ha => hs a ha
+
+/-! #### What the document says of a step that is refused -/
+
+/-- The told facts alone refuse: they make a deny row TRUE, or every allow row FALSE. -/
+def refusedTold (T : List (Row F V)) (u : Votes) (x : Pt F V) : Bool :=
+  T.any (fun w => !w.allow && w.when.blind u x == some true) ||
+    T.all (fun w => !w.allow || w.when.blind u x == some false)
+
+/-- The told facts alone say which row is named: when a deny row is TRUE, it is told and so is each deny row before it; when
+none is, every row is told. -/
+def nameTold (T : List (Row F V)) (u : Votes) (x : Pt F V) : Bool :=
+  match named T fun w => w.when.at u x with
+  | .row k false => T.zipIdx.all fun p => p.1.allow || decide (k < p.2) || p.1.when.told u x
+  | _ => T.all fun w => w.when.told u x
+
+/-- What the document says of a step asked on the records `xs` (the one the write leaves, the stored one): nothing; that it
+is refused; or that and what is named on each record, of which the 403 of the write gives the first that refuses. -/
+def refusedDoc (T : List (Row F V)) (u : Votes) (xs : List (Pt F V)) : Option (Option (List Named)) :=
+  if xs.any (refusedTold T u) then
+    some (if xs.all (nameTold T u) then some (xs.map fun x => named T fun w => w.when.at u x) else none)
+  else none
+
+theorem refusedTold_agree {T : List (Row F V)} {u : Votes} {x y : Pt F V} (ha : ∀ w ∈ T, w.when.Agree x y) :
+    refusedTold T u x = refusedTold T u y := by
+  unfold refusedTold
+  refine Bool.eq_iff_iff.2 ?_
+  simp only [Bool.or_eq_true, List.any_eq_true, List.all_eq_true]
+  refine or_congr (exists_congr fun w => and_congr_right fun hw => ?_) (forall₂_congr fun w hw => ?_) <;>
+    rw [blind_agree u w.when (ha w hw)]
+
+/-- What the told facts refuse is refused. -/
+theorem refusedTold_sound {T : List (Row F V)} {u : Votes} {x : Pt F V} (h : refusedTold T u x = true) :
+    holds T (fun w => w.when.at u x) = false := by
+  rw [← Bool.not_eq_true, holds_spec]
+  rintro ⟨⟨w, hw, hwa, hv⟩, hd⟩
+  simp only [refusedTold, Bool.or_eq_true, List.any_eq_true, List.all_eq_true, Bool.and_eq_true, Bool.not_eq_true',
+    beq_iff_eq] at h
+  rcases h with ⟨d, hdT, hda, hb⟩ | h
+  · have := hd d hdT hda; rw [blind_sound u x _ _ hb] at this; cases this
+  · rcases h w hw with h | h
+    · rw [hwa] at h; cases h
+    · rw [blind_sound u x _ _ h] at hv; cases hv
+
+/-- The first deny row that is TRUE is the one named. -/
+theorem named_first {T : List (Row F V)} {val : Row F V → Option Bool} {k : ℕ} : named T val = .row k false ↔
+    ∃ w, T[k]? = some w ∧ w.allow = false ∧ val w = some true ∧
+      ∀ j w', T[j]? = some w' → j < k → w'.allow = false → val w' ≠ some true := by
+  have hf : named T val = .row k false ↔ T.findIdx? (fun w => !w.allow && val w == some true) = some k := by
+    unfold named
+    cases T.findIdx? (fun w => !w.allow && val w == some true) with
+    | some j => simp
+    | none =>
+      simp only [reduceCtorEq, iff_false]
+      split
+      · simp
+      · split
+        · simp
+        · split <;> simp
+  rw [hf, List.findIdx?_eq_some_iff_getElem]
+  simp only [Bool.and_eq_true, Bool.not_eq_true', beq_iff_eq, not_and]
+  constructor
+  · rintro ⟨hk, ⟨h1, h2⟩, h3⟩
+    refine ⟨T[k], List.getElem?_eq_getElem hk, h1, h2, fun j w' hj hjk ha => ?_⟩
+    obtain ⟨hl, rfl⟩ := List.getElem?_eq_some_iff.1 hj
+    exact h3 j hjk ha
+  · rintro ⟨w, hw, h1, h2, h3⟩
+    obtain ⟨hk, rfl⟩ := List.getElem?_eq_some_iff.1 hw
+    exact ⟨hk, ⟨h1, h2⟩, fun j hj ha => h3 j _ (List.getElem?_eq_getElem (hj.trans hk)) hj ha⟩
+
+/-- Where the told facts say which row is named, it is the one named wherever they are the same. -/
+theorem nameTold_named {T : List (Row F V)} {u : Votes} {x y : Pt F V} (ha : ∀ w ∈ T, w.when.Agree x y)
+    (h : nameTold T u x = true) : named T (fun w => w.when.at u x) = named T (fun w => w.when.at u y) := by
+  have hall : (T.all fun w => w.when.told u x) = true →
+      named T (fun w => w.when.at u x) = named T (fun w => w.when.at u y) := by
+    intro h
+    have hv : ∀ w ∈ T, w.when.at u x = w.when.at u y := fun w hw => told_same u (ha w hw) (List.all_eq_true.1 h w hw)
+    exact named_congr hv
+  unfold nameTold at h
+  split at h
+  · next k hk =>
+    rw [hk]; symm
+    obtain ⟨w, hw, h1, h2, h3⟩ := named_first.1 hk
+    have same : ∀ j w', T[j]? = some w' → w'.allow = false → j ≤ k → w'.when.at u x = w'.when.at u y := by
+      intro j w' hj hd hjk
+      have := List.all_eq_true.1 h (w', j) (List.mem_zipIdx_iff_getElem?.2 hj)
+      simp only [hd, Bool.false_or, Bool.or_eq_true, decide_eq_true_eq] at this
+      exact told_same u (ha w' (List.mem_of_getElem? hj)) (this.resolve_left (by omega))
+    refine named_first.2 ⟨w, hw, h1, by rw [← same k w hw h1 le_rfl]; exact h2, fun j w' hj hjk hd => ?_⟩
+    rw [← same j w' hj hd hjk.le]
+    exact h3 j w' hj hjk hd
+  · exact hall h
+
+theorem nameTold_agree {T : List (Row F V)} {u : Votes} {x y : Pt F V} (ha : ∀ w ∈ T, w.when.Agree x y) :
+    nameTold T u x = nameTold T u y := by
+  have key : ∀ {x y : Pt F V}, (∀ w ∈ T, w.when.Agree x y) → nameTold T u x = true → nameTold T u y = true := by
+    intro x y ha h
+    have hn := nameTold_named ha h
+    have ht : ∀ w ∈ T, w.when.told u x = w.when.told u y := fun w hw => by
+      simp only [When.told, blind_agree u w.when (ha w hw)]
+    unfold nameTold at h ⊢
+    rw [← hn]
+    split at h
+    · rw [List.all_eq_true] at h ⊢
+      intro p hp
+      rw [← ht p.1 (List.mem_of_getElem? (List.mem_zipIdx_iff_getElem?.1 hp))]
+      exact h p hp
+    · rw [List.all_eq_true] at h ⊢
+      exact fun w hw => by rw [← ht w hw]; exact h w hw
+  exact Bool.eq_iff_iff.2 ⟨key ha, key fun w hw => agree_symm w.when (ha w hw)⟩
+
+/-- Rule: "what the document says of a refused step tells nothing that the told facts do not": of two worlds in which every
+told fact is the same, on each record of the write, it says the same, and is silent in both or in neither, whatever the
+untold facts are and whatever a 403 would say. -/
+theorem refused_tells_nothing_new {T : List (Row F V)} {u : Votes} {xs ys : List (Pt F V)}
+    (ha : List.Forall₂ (fun x y => ∀ w ∈ T, w.when.Agree x y) xs ys) : refusedDoc T u xs = refusedDoc T u ys := by
+  have h1 : xs.any (refusedTold T u) = ys.any (refusedTold T u) := by
+    induction ha with
+    | nil => rfl
+    | cons h _ ih => simp only [List.any_cons, refusedTold_agree h, ih]
+  have h2 : xs.all (nameTold T u) = ys.all (nameTold T u) := by
+    clear h1
+    induction ha with
+    | nil => rfl
+    | cons h _ ih => simp only [List.all_cons, nameTold_agree h, ih]
+  have h3 : xs.all (nameTold T u) = true →
+      (xs.map fun x => named T fun w => w.when.at u x) = ys.map fun x => named T fun w => w.when.at u x := by
+    clear h1 h2
+    induction ha with
+    | nil => exact fun _ => rfl
+    | cons h _ ih =>
+      intro hn
+      simp only [List.all_cons, Bool.and_eq_true] at hn
+      simp only [List.map_cons, nameTold_named h hn.1, ih hn.2]
+  unfold refusedDoc
+  rw [h1, h2] at *
+  split
+  · split
+    · next hn => rw [h3 hn]
+    · rfl
+  · rfl
+
+/-- Rule: "what it says is so": a step the document calls refused is refused, on one of its records, in every world with the
+same told facts (the stored records, when the document was made from the masked ones and the same facts are told on both),
+and the rows it names are the ones named there. -/
+theorem refused_is_so {T : List (Row F V)} {u : Votes} {xs ys : List (Pt F V)} {s : Option (List Named)}
+    (ha : List.Forall₂ (fun x y => ∀ w ∈ T, w.when.Agree x y) xs ys) (h : refusedDoc T u xs = some s) :
+    (∃ y ∈ ys, holds T (fun w => w.when.at u y) = false) ∧
+      ∀ ns, s = some ns → ns = ys.map fun y => named T fun w => w.when.at u y := by
+  rw [refused_tells_nothing_new ha] at h
+  unfold refusedDoc at h
+  split at h
+  · next hr =>
+    obtain ⟨y, hy, hyr⟩ := List.any_eq_true.1 hr
+    refine ⟨⟨y, hy, refusedTold_sound hyr⟩, ?_⟩
+    rintro ns rfl
+    split at h
+    · simpa using h.symm
+    · simp at h
+  · cases h
+
+/-- Rule: "a step the document calls refused is refused": the write, on the record it leaves and the stored one, whatever
+records with the same told facts the document was made from. -/
+theorem refused_write {T : List (Row F V)} {u : Votes} {σ : Snap F V} {i : Id} {q : Req F V} {n o : Rec F V}
+    {xs : List (Pt F V)} {s : Option (List Named)} (hn : q.new = some n) (ho : q.old = some o)
+    (ha : List.Forall₂ (fun x y => ∀ w ∈ T, w.when.Agree x y) xs [⟨q, σ, i, n⟩, ⟨q, σ, i, o⟩])
+    (h : refusedDoc T u xs = some s) : ¬ accepts (tableRule T u q σ) i q := by
+  obtain ⟨⟨y, hy, hf⟩, -⟩ := refused_is_so ha h
+  intro hc
+  have hc := accepts_scope.1 hc
+  simp only [List.mem_cons, List.not_mem_nil, or_false] at hy
+  rcases hy with rfl | rfl
+  · have := hc.2 n hn; simp only [When.at] at hf; rw [hf] at this; cases this
+  · have := hc.1 o ho; simp only [When.at] at hf; rw [hf] at this; cases this
 
 end Waits
 
@@ -1687,5 +1912,147 @@ theorem bill_gives_the_word :
 /-- Control: a test of the writers against another's id names a person: two records written by others than the caller. -/
 theorem other_writers_test_names_a_person :
     wroteOne [2] [1] = wroteOne [2] [3] ∧ wroteOne [1] [1] ≠ wroteOne [1] [3] := by decide
+
+/-! ### What the document says of a refused step -/
+
+/-- The refuted variant: the word is the probe's own refusal, left out where a row could not be judged; the row where it is told. -/
+def docAsJudged (T : List (Row F V)) (u : Votes) (x : Pt F V) : Option (Option Named) :=
+  match named T fun w => w.when.at u x with
+  | .pass | .row _ true => none
+  | n => some (if nameTold T u x then some n else none)
+
+/-- A record as its reader sees it: no hold. -/
+def masked (r : Rec ℕ ℕ) : Rec ℕ ℕ := Function.update r 8 none
+/-- The same request on the same record in a world where the record 5, which the caller may not list, is there. -/
+def with5 (x : Pt ℕ ℕ) : Pt ℕ ℕ := { x with σ := fun i => if i = 5 then some (fun _ => none) else none }
+/-- "None of those records is there": an input that counts what the caller may not list. -/
+def none5 : When ℕ ℕ := .fact (fun _ σ _ _ => some (σ 5).isNone) false
+def no : When ℕ ℕ := .fact fun _ _ _ _ => some false
+/-- A deny row that is told and TRUE. -/
+def never : Row ℕ ℕ := ⟨false, yes⟩
+
+/-- Control: the word as the probe's own refusal has it tells what is hidden. (1) "None of those records is there, or it is
+held", on a held record that the document is made from masked: the 403 on the stored record names the same row in both
+worlds, no document has the control, and the word is there in one alone: it says whether the hidden records are there, which
+not even the 403 says. (2) A hold that is NULL or TRUE, on the stored record: refused both times, the word there in one. In
+each pair the told facts are the same, and `refusedDoc` says the same. -/
+theorem refusal_as_judged_tells :
+    let T := [everyone, ⟨false, .or none5 held⟩]
+    let H := [everyone, ⟨false, held⟩]
+    let s := at2 rHeld
+    let m := at2 (masked rHeld)
+    ((∀ w ∈ T, w.when.Agree m (with5 m)) ∧ (∀ w ∈ T, w.when.Agree m s) ∧
+      named T (fun w => w.when.at uncited s) = .row 1 false ∧ named T (fun w => w.when.at uncited (with5 s)) = .row 1 false ∧
+      holds T (fun w => w.when.at uncited m) = false ∧ holds T (fun w => w.when.at uncited (with5 m)) = false ∧
+      docAsJudged T uncited m = some none ∧ docAsJudged T uncited (with5 m) = none ∧
+      refusedDoc T uncited [m] = none ∧ refusedDoc T uncited [with5 m] = none) ∧
+    (∀ w ∈ H, w.when.Agree s m) ∧ holds H (fun w => w.when.at uncited s) = false ∧
+      holds H (fun w => w.when.at uncited m) = false ∧ docAsJudged H uncited s = some none ∧ docAsJudged H uncited m = none ∧
+      refusedDoc H uncited [s] = none ∧ refusedDoc H uncited [m] = none := by
+  refine ⟨⟨?_, ?_, by decide, by decide, by decide, by decide, by decide, by decide, by decide, by decide⟩, ?_, by decide,
+    by decide, by decide, by decide, by decide, by decide⟩ <;>
+  · intro w hw
+    simp only [List.mem_cons, List.not_mem_nil, or_false] at hw
+    rcases hw with rfl | rfl <;> simp [everyone, yes, none5, held, When.Agree]
+
+/-- Controls: what `nameTold` asks, one by one. Two records that differ in the hidden hold alone, refused both times by told
+facts, and the 403 names another row for each. A hidden deny row BEFORE a told one: the row named on the free record is told
+itself, and the one before it is what says that it is this one; on the held record nothing stands before the row named, and
+it is hidden itself. With no deny row TRUE by told facts and every allow row FALSE, a hidden deny row decides between itself
+and the default. The document has the word each time, and no row. -/
+theorem row_guards_needed :
+    let before := [everyone, ⟨false, held⟩, never]
+    let last := [⟨true, no⟩, ⟨false, held⟩]
+    (∀ g ≠ 8, rw1 g = rHeld g) ∧
+      named before (fun w => w.when.at uncited (at2 rw1)) = .row 2 false ∧ never.when.told uncited (at2 rw1) = true ∧
+      named before (fun w => w.when.at uncited (at2 rHeld)) = .row 1 false ∧ everyone.when.told uncited (at2 rHeld) = true ∧
+      refusedDoc before uncited [at2 rw1] = some none ∧ refusedDoc before uncited [at2 rHeld] = some none ∧
+      named last (fun w => w.when.at uncited (at2 rw1)) = .default ∧
+      named last (fun w => w.when.at uncited (at2 rHeld)) = .row 1 false ∧
+      refusedDoc last uncited [at2 rw1] = some none ∧ refusedDoc last uncited [at2 rHeld] = some none :=
+  ⟨fun g hg => by simp [rHeld, Function.update, hg], by decide, by decide, by decide, by decide, by decide, by decide,
+    by decide, by decide, by decide, by decide⟩
+
+/-- Control: a row that could not be judged refuses on the masked record, and the stored one is let through: a deny row on
+the hold, and the only allow row. A word for each step that has no control would be false there. -/
+theorem unjudged_step_lies :
+    let deny := [everyone, ⟨false, held⟩]
+    let allow := [freeOnly]
+    let lies (T : List (Row ℕ ℕ)) : Prop := holds T (fun w => w.when.at uncited (at2 (masked rw1))) = false ∧
+      holds T (fun w => w.when.at uncited (at2 rw1)) = true ∧ refusedDoc T uncited [at2 (masked rw1)] = none
+    lies deny ∧ lies allow := by decide
+
+/-- "The request brings no reason" (field 2, an input of the action), told or not. -/
+def noReason (t : Bool) : Row ℕ ℕ := ⟨false, .fact (fun _ _ _ r => some (r 2).isNone) t⟩
+
+/-- Control: an input of the action, which the probe leaves out, is no told fact: as one it makes the document say that the
+missing reason refuses the step, by its row, to whoever is let through with a reason. -/
+theorem input_told_lies :
+    let real := at2 (Function.update rw1 2 (some 1))
+    refusedDoc [everyone, noReason true] uncited [at2 rw1] = some (some [.row 1 false]) ∧
+      holds [everyone, noReason true] (fun w => w.when.at uncited real) = true ∧
+      refusedDoc [everyone, noReason false] uncited [at2 rw1] = none := by decide
+
+/-- "Nobody owns it" (field 6), told or not. -/
+def noOwner (t : Bool) : Row ℕ ℕ := ⟨false, .fact (fun _ _ _ r => some (r 6).isNone) t⟩
+
+/-- Control: what is told, asked of the masked record: the owner is shown while field 8 is empty, both are set and hidden,
+and the masked record has neither. By its own mask the owner is told, and empty: the document says that the missing owner
+refuses, and the stored record passes. By the mask of the stored record it is not told, and the document is silent. -/
+theorem told_by_the_masked_record_lies :
+    let stored : Rec ℕ ℕ := fun g => if g = 6 ∨ g = 8 then some 1 else none
+    let seen : Rec ℕ ℕ := fun _ => none
+    let T (by_ : Rec ℕ ℕ) := [everyone, noOwner (by_ 8).isNone]
+    refusedDoc (T seen) uncited [at2 seen] = some (some [.row 1 false]) ∧
+      holds (T stored) (fun w => w.when.at uncited (at2 stored)) = true ∧
+      refusedDoc (T stored) uncited [at2 seen] = none := by decide
+
+/-- "The status is `s`", told. -/
+def statusIs (s : ℕ) : When ℕ ℕ := .fact fun _ _ _ r => some (r 0 == some s)
+def inStatus (s : ℕ) (r : Rec ℕ ℕ) : Rec ℕ ℕ := Function.update r 0 (some s)
+
+/-- Witness: a step back from 1 to 0 that a row on the stored status refuses: the record the write leaves passes, the stored
+one does not, and the document says so and names the row. A word asked of BOTH records would be missing. -/
+theorem step_back_is_refused :
+    let T := [everyone, ⟨false, statusIs 1⟩]
+    let new := at2 (inStatus 0 rw1)
+    let old := at2 (inStatus 1 rw1)
+    refusedDoc T uncited [new, old] = some (some [.pass, .row 1 false]) ∧ refusedTold T uncited new = false := by decide
+
+/-- Control: a row told on ONE of the two records is not enough to name it: the hold refuses the record the write leaves, or
+does not, and the 403, which asks it first, names one row or the other. The stored record's row is told both times. So it is
+with an ALLOW row on the hold and no deny row TRUE on the record the write leaves: the 403 names the default or row 1. -/
+theorem any_record_named_tells :
+    let T := [everyone, ⟨false, .and held (statusIs 0)⟩, ⟨false, statusIs 1⟩]
+    let new (r : Rec ℕ ℕ) := at2 (inStatus 0 r)
+    let old (r : Rec ℕ ℕ) := at2 (inStatus 1 r)
+    let A := [freeOnly, ⟨false, statusIs 1⟩]
+    named T (fun w => w.when.at uncited (new rHeld)) = .row 1 false ∧ named T (fun w => w.when.at uncited (new rw1)) = .pass ∧
+      nameTold T uncited (old rHeld) = true ∧ nameTold T uncited (old rw1) = true ∧
+      refusedDoc T uncited [new rHeld, old rHeld] = some none ∧ refusedDoc T uncited [new rw1, old rw1] = some none ∧
+      named A (fun w => w.when.at uncited (new rHeld)) = .default ∧ named A (fun w => w.when.at uncited (new rw1)) = .pass ∧
+      named A (fun w => w.when.at uncited (old rHeld)) = .row 1 false ∧ nameTold A uncited (old rw1) = true ∧
+      refusedDoc A uncited [new rHeld, old rHeld] = some none ∧ refusedDoc A uncited [new rw1, old rw1] = some none := by
+  decide
+
+/-- Witnesses: the row is named where it is told: four eyes on the caller's own record, with a hidden row after it and a
+hidden allow row; a hidden row that the told facts settle, before it; and the default, where the only allow row is for
+actor 9. -/
+theorem told_rows_are_named :
+    let only9 : When ℕ ℕ := .fact fun q _ _ _ => some (q.actor == 9)
+    let own : Row ℕ ℕ := ⟨false, .fact fun q _ _ _ => wroteOne [q.actor] [2]⟩
+    refusedDoc [freeOnly, own, ⟨false, held⟩] uncited [at2 (masked rw1)] = some (some [.row 1 false]) ∧
+      refusedDoc [everyone, ⟨false, .and only9 held⟩, never] uncited [at2 (masked rw1)] = some (some [.row 2 false]) ∧
+      refusedDoc [⟨true, only9⟩, ⟨false, .and only9 held⟩] uncited [at2 (masked rw1)] = some (some [.default]) := by decide
+
+/-- Witness: the hypotheses of the two laws are met by a masked and a stored record, held or not, and the word is given with
+no row. -/
+theorem refused_with_no_row_named :
+    let T := [everyone, ⟨false, held⟩, never]
+    (∀ r ∈ [rw1, rHeld, rNoHold], List.Forall₂ (fun x y => ∀ w ∈ T, w.when.Agree x y) [at2 (masked r)] [at2 r]) ∧
+      refusedDoc T uncited [at2 (masked rw1)] = some none := by
+  refine ⟨fun r _ => .cons (fun w hw => ?_) .nil, by decide⟩
+  simp only [List.mem_cons, List.not_mem_nil, or_false] at hw
+  rcases hw with rfl | rfl | rfl <;> simp [everyone, never, yes, held, When.Agree]
 
 end Z0Laws.Controls
