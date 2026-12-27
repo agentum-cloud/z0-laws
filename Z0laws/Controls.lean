@@ -120,10 +120,10 @@ Laws:
   - the word names the operation and the fields and nothing of why, and is given only where each row passes the test of
     `tells`, asked for the row the 403 names or would name. Untold tests are put as UNKNOWN; a row that is then TRUE or
     FALSE is settled (a row for a flow or for another kind of caller costs nothing). Told: a field of the record that the
-    caller's get shows; an input over records they may list with every field it reads; a test of `$request.writers`
-    against their own id or chain; an input whose condition pins its records to their own id, where every other
-    test of that condition is told (this one by decision, not by a theorem: the word may tell the caller something recorded
-    about themselves that no read shows them). The other side of a test of who voted must be told like any other, else that
+    caller's get shows; an input over records that they could read in their own list (`Read.told`, below); a test of
+    `$request.writers` against their own id or chain; a count whose only test is that a field is their own id (this one by
+    decision and by no theorem, `bare_own_count_tells`: the word may tell the caller that something about themselves is
+    recorded that no read shows them). The other side of a test of who voted must be told like any other, else that
     input is unknown; except `$request.writers` under a `not`, whose answer is the same whoever they are. Withheld by WHICH
     tests are untold, never by their values;
   - a list that a caller may see whole may be one whose rows read no field of the records listed (`a count of my own
@@ -133,6 +133,29 @@ Laws:
   field; the lists of `fields` of allow rows on a real patch; a create's control (no record); a deny row that reads an
   Input of a move: the probe removes the Inputs, so such a row is unknown and the document has no word, while the 403 of
   the real move has; a request asked on two records at once: `word_tells_nothing_new` is of one question.
+
+* A read of records that the caller could make (`Read.told`). In the two items around this one `told` is a mark on a fact,
+  and the laws ask that the marked facts be the same in both worlds (`When.Agree`); for an input over records this earns it.
+  A list has a scope and each field a mask (`Scope`); `seen` is what the caller's list shows; a read has the values that its
+  top-level tests give to fields (`known`: the caller's id, a literal), its other tests, and the fields it computes with. It
+  is told when, by the known fields ALONE and every other test UNKNOWN, a test for null too, the list shows the record and a
+  get shows each field that is read. `told_read_of_list`: the caller's list then gives the same answer, for every read (a
+  count, a sum, a list of values); `told_read_same`: two worlds whose lists look the same give one answer;
+  `told_read_agrees`: so the marked fact is the same at both, the hypothesis of `word_tells_nothing_new` and
+  `refused_tells_nothing_new`. `Read.told` takes no world: that the word is missing tells of the rows and not of a record.
+  Witnesses `department_keeps_the_word` (the count of a member's own departments, the directory closed to them),
+  `told_by_a_literal`. Controls, each two worlds with one list and two answers, and a looser rule that calls the read told:
+  `deny_row_left_out_tells`, `null_test_on_absence_tells`, `masked_field_tells`, `null_is_not_known`,
+  `test_under_or_is_not_known`, `other_data_in_the_read_tells`; and `told_by_data_tells`, whose flag itself differs.
+  For Go (each a test):
+  - the scope is the one of the list that the caller may ask with this request, and the mask is the one of a LIST: a field
+    is shown where the rows of the get that give it are TRUE, the get's own scope included. The mask of a get may leave that
+    scope out, since its record is in it;
+  - a field that is not known is UNKNOWN, and not empty: no record is made up of the known fields and judged;
+  - a known value is one that is told, read in the type of its field, and equality is all that a test can see of a value;
+  - the caller's id is not needed by the law: with no known field the rule is that the list is whole.
+  Not modelled: the pages and the order of a list; the time an answer takes; that a list tells a hidden field from an empty
+  one (it tells more).
 
 * What the document says of a step that the rows refuse (the member `_refused`, `refusedDoc`): the bare word that the step is
   refused, and the row that refuses it. `told_same` is of ONE row, and `word_tells_nothing_new` of the word that a step
@@ -1648,6 +1671,218 @@ theorem refused_write {T : List (Row F V)} {u : Votes} {σ : Snap F V} {i : Id} 
   · have := hc.2 n hn; simp only [When.at] at hf; rw [hf] at this; cases this
   · have := hc.1 o ho; simp only [When.at] at hf; rw [hf] at this; cases this
 
+/-! #### A read of records that the caller could make
+
+An input that counts records is a told fact where the caller could count them in their own list. Whether they could is said
+by the rows in force alone (`Read.told` takes no world), on what the read itself says of each record it picks. -/
+
+section OwnReads
+variable [DecidableEq F]
+
+/-- The record with the fields of `S` alone. -/
+def only (S : List F) (r : Rec F V) : Rec F V := fun f => if f ∈ S then r f else none
+
+/-- A test in a condition on a listed record: the fields of it that it reads, whether it reads other data too, and its
+answer. The caller's own facts are constants of it: one caller asks in every world. -/
+structure Test (F V : Type) where
+  reads : List F
+  data : Bool := false
+  val : Option (Snap F V) → Rec F V → Option Bool
+
+/-- The judge's answer: `val` meets no field that the test does not read, and no data unless it reads some. -/
+def Test.on (t : Test F V) (σ : Snap F V) (r : Rec F V) : Option Bool :=
+  t.val (if t.data then some σ else none) (only t.reads r)
+
+inductive Cnd (F V : Type)
+  | test (t : Test F V)
+  | and (a b : Cnd F V)
+  | or (a b : Cnd F V)
+  | not (a : Cnd F V)
+
+def Cnd.ev (σ : Snap F V) (r : Rec F V) : Cnd F V → Option Bool
+  | .test t => t.on σ r
+  | .and a b => Z0laws.Cond3.kAnd (a.ev σ r) (b.ev σ r)
+  | .or a b => Z0laws.Cond3.kOr (a.ev σ r) (b.ev σ r)
+  | .not a => (a.ev σ r).map (!·)
+
+def Cnd.reads : Cnd F V → List F
+  | .test t => t.reads
+  | .and a b | .or a b => a.reads ++ b.reads
+  | .not a => a.reads
+
+/-- The condition reads no other data. -/
+def Cnd.plain : Cnd F V → Bool
+  | .test t => !t.data
+  | .and a b | .or a b => a.plain && b.plain
+  | .not a => a.plain
+
+/-- What the known fields say a record holds: the fields that are not known are not there. -/
+def hand (known : List (F × V)) : Rec F V := fun f => (known.find? fun p => p.1 = f).map (·.2)
+
+/-- The condition judged by the known fields alone: each other test is UNKNOWN, a test for null too. It meets no record and
+no data. -/
+def Cnd.blind (known : List (F × V)) : Cnd F V → Option Bool
+  | .test t => if !t.data && t.reads.all (fun f => (hand known f).isSome) then t.val none (only t.reads (hand known)) else none
+  | .and a b => Z0laws.Cond3.kAnd (a.blind known) (b.blind known)
+  | .or a b => Z0laws.Cond3.kOr (a.blind known) (b.blind known)
+  | .not a => (a.blind known).map (!·)
+
+/-- What the rows leave open: some allow row is TRUE and every deny row FALSE (`holds`; the rows of a side are joined by
+`or`). It is the scope of a list, and the mask of a field: the scope of the get's rows that give it. -/
+structure Scope (F V : Type) where
+  allow : Cnd F V
+  deny : Cnd F V
+
+def Scope.sees (s : Scope F V) (val : Cnd F V → Option Bool) : Bool := val s.allow == some true && val s.deny == some false
+
+/-- What the caller's list shows: the records in its scope, and of each the fields that its mask shows; one it hides reads as
+empty. (A list that tells a hidden field from an empty one tells more.) -/
+def seen (list : Scope F V) (mask : F → Scope F V) (σ : Snap F V) (l : List (Rec F V)) : List (Rec F V) :=
+  (l.filter fun r => list.sees (Cnd.ev σ r)).map fun r f => if (mask f).sees (Cnd.ev σ r) then r f else none
+
+/-- A read of records: the top-level tests that a field equals a value (`known`), the other tests (`rest`), and the fields it
+computes with (`cols`: none for a count, the field summed for a sum). -/
+structure Read (F V : Type) where
+  known : List (F × V)
+  rest : Cnd F V
+  cols : List F := []
+
+def Read.fields (R : Read F V) : List F := R.known.map (·.1) ++ R.rest.reads ++ R.cols
+
+def Read.picks [DecidableEq V] (R : Read F V) (σ : Snap F V) (r : Rec F V) : Bool :=
+  R.known.all (fun p => decide (r p.1 = some p.2)) && R.rest.ev σ r == some true
+
+/-- The records picked, with the fields that the read reads: what a count, a sum or a list of values is computed from. -/
+def Read.answer [DecidableEq V] (R : Read F V) (σ : Snap F V) (l : List (Rec F V)) : List (Rec F V) :=
+  (l.filter (R.picks σ)).map (only R.fields)
+
+/-- The rule. By the known fields alone, the list shows the record and a get shows each field that the read reads; and the
+read tests no other data. A function of the rows and of the read: no record is asked. -/
+def Read.told (R : Read F V) (list : Scope F V) (mask : F → Scope F V) : Bool :=
+  list.sees (Cnd.blind R.known) && R.fields.all (fun f => (mask f).sees (Cnd.blind R.known)) && R.rest.plain
+
+theorem only_congr {S : List F} {r r' : Rec F V} (h : ∀ f ∈ S, r f = r' f) : only S r = only S r' := by
+  funext f
+  by_cases hf : f ∈ S <;> simp [only, hf, h f]
+
+theorem hand_eq {known : List (F × V)} {r : Rec F V} (hk : ∀ p ∈ known, r p.1 = some p.2) {f : F}
+    (h : (hand known f).isSome = true) : r f = hand known f := by
+  obtain ⟨v, hv⟩ := Option.isSome_iff_exists.1 h
+  obtain ⟨p, hp, rfl⟩ := Option.map_eq_some_iff.1 hv
+  have h1 : p.1 = f := by simpa using List.find?_some hp
+  rw [hv, ← h1]
+  exact hk p (List.mem_of_find?_eq_some hp)
+
+/-- What the known fields decide is the answer on every record that holds them, whatever else it holds and whatever the data. -/
+theorem known_sound {known : List (F × V)} {r : Rec F V} (hk : ∀ p ∈ known, r p.1 = some p.2) (σ : Snap F V) :
+    ∀ (c : Cnd F V) (b : Bool), c.blind known = some b → c.ev σ r = some b
+  | .test t, b, h => by
+    simp only [Cnd.blind] at h
+    split at h
+    · next ht =>
+      simp only [Bool.and_eq_true, Bool.not_eq_true', List.all_eq_true] at ht
+      simp only [Cnd.ev, Test.on, ht.1, Bool.false_eq_true, ite_false]
+      rw [only_congr fun f hf => hand_eq hk (ht.2 f hf)]
+      exact h
+    · cases h
+  | .not a, b, h => by
+    simp only [Cnd.blind, Option.map_eq_some_iff] at h
+    obtain ⟨c, hc, rfl⟩ := h
+    simp [Cnd.ev, known_sound hk σ a c hc]
+  | .and a b, c, h => by
+    have ha := known_sound hk σ a; have hb := known_sound hk σ b
+    simp only [Cnd.blind] at h
+    simp only [Cnd.ev]
+    revert h ha hb
+    generalize a.blind known = m, b.blind known = n, a.ev σ r = m', b.ev σ r = n'
+    revert m n m' n' c; decide
+  | .or a b, c, h => by
+    have ha := known_sound hk σ a; have hb := known_sound hk σ b
+    simp only [Cnd.blind] at h
+    simp only [Cnd.ev]
+    revert h ha hb
+    generalize a.blind known = m, b.blind known = n, a.ev σ r = m', b.ev σ r = n'
+    revert m n m' n' c; decide
+
+theorem sees_known {known : List (F × V)} {r : Rec F V} (hk : ∀ p ∈ known, r p.1 = some p.2) (σ : Snap F V)
+    {s : Scope F V} (h : s.sees (Cnd.blind known) = true) : s.sees (Cnd.ev σ r) = true := by
+  simp only [Scope.sees, Bool.and_eq_true, beq_iff_eq] at h ⊢
+  exact ⟨known_sound hk σ _ _ h.1, known_sound hk σ _ _ h.2⟩
+
+theorem plain_congr (σ σ' : Snap F V) {r r' : Rec F V} :
+    ∀ c : Cnd F V, c.plain = true → (∀ f ∈ c.reads, r f = r' f) → c.ev σ r = c.ev σ' r'
+  | .test t, hp, h => by
+    simp only [Cnd.plain, Bool.not_eq_true'] at hp
+    simp only [Cnd.ev, Test.on, hp, Bool.false_eq_true, ite_false]
+    rw [only_congr (S := t.reads) h]
+  | .not a, hp, h => by simp [Cnd.ev, plain_congr σ σ' a hp h]
+  | .and a b, hp, h | .or a b, hp, h => by
+    simp only [Cnd.plain, Bool.and_eq_true] at hp
+    simp only [Cnd.reads, List.mem_append] at h
+    simp [Cnd.ev, plain_congr σ σ' a hp.1 fun f hf => h f (.inl hf), plain_congr σ σ' b hp.2 fun f hf => h f (.inr hf)]
+
+/-- Rule: "a read is told when the caller could make it themselves": the same read, made of what the caller's list shows,
+gives the same records with the same fields. -/
+theorem told_read_of_list [DecidableEq V] {R : Read F V} {list : Scope F V} {mask : F → Scope F V} (h : R.told list mask = true)
+    (σ σ' : Snap F V) (l : List (Rec F V)) : R.answer σ' (seen list mask σ l) = R.answer σ l := by
+  simp only [Read.told, Bool.and_eq_true, List.all_eq_true] at h
+  obtain ⟨⟨hl, hm⟩, hp⟩ := h
+  have key : ∀ r : Rec F V, (∀ p ∈ R.known, r p.1 = some p.2) → ∀ f ∈ R.fields,
+      (if (mask f).sees (Cnd.ev σ r) then r f else none) = r f := fun r hk f hf => by simp [sees_known hk σ (hm f hf)]
+  have hknown : ∀ p ∈ R.known, p.1 ∈ R.fields := fun p hp => by
+    simp only [Read.fields, List.mem_append, List.mem_map]; exact .inl (.inl ⟨p, hp, rfl⟩)
+  have hrest : ∀ f ∈ R.rest.reads, f ∈ R.fields := fun f hf => by simp [Read.fields, hf]
+  induction l with
+  | nil => rfl
+  | cons r l ih =>
+    simp only [Read.answer, seen] at ih ⊢
+    by_cases hs : list.sees (Cnd.ev σ r) = true
+    · have hpick : R.picks σ' (fun f => if (mask f).sees (Cnd.ev σ r) then r f else none) = R.picks σ r := by
+        refine Bool.eq_iff_iff.2 ?_
+        simp only [Read.picks, Bool.and_eq_true, List.all_eq_true, decide_eq_true_eq]
+        constructor
+        · rintro ⟨hk, hr⟩
+          have hk' : ∀ p ∈ R.known, r p.1 = some p.2 := fun p hp => by
+            have := hk p hp
+            split at this
+            · exact this
+            · cases this
+          exact ⟨hk', by rwa [plain_congr σ' σ R.rest hp fun f hf => key r hk' f (hrest f hf)] at hr⟩
+        · rintro ⟨hk, hr⟩
+          exact ⟨fun p hp => (key r hk p.1 (hknown p hp)).trans (hk p hp),
+            by rwa [plain_congr σ' σ R.rest hp fun f hf => key r hk f (hrest f hf)]⟩
+      simp only [List.filter_cons, hs, ite_true, List.map_cons, hpick]
+      split
+      · next hy =>
+        simp only [Read.picks, Bool.and_eq_true, List.all_eq_true, decide_eq_true_eq] at hy
+        simp only [List.map_cons, ih, only_congr (key r hy.1)]
+      · exact ih
+    · have hn : R.picks σ r = false := by
+        rw [← Bool.not_eq_true]
+        intro hy
+        simp only [Read.picks, Bool.and_eq_true, List.all_eq_true, decide_eq_true_eq] at hy
+        exact hs (sees_known hy.1 σ hl)
+      simp only [List.filter_cons, hs, hn, Bool.false_eq_true, ite_false]
+      exact ih
+
+/-- Rule: "and so it tells nothing new": two worlds, whatever else differs in them, whose lists look the same to the caller
+give a told read the same answer. -/
+theorem told_read_same [DecidableEq V] {R : Read F V} {list : Scope F V} {mask : F → Scope F V} (h : R.told list mask = true)
+    {σ σ' : Snap F V} {l l' : List (Rec F V)} (hv : seen list mask σ l = seen list mask σ' l') :
+    R.answer σ l = R.answer σ' l' := by
+  rw [← told_read_of_list h σ σ l, ← told_read_of_list h σ' σ l', hv]
+
+/-- The flag of a fact, earned: a test `f` of what a read computes, marked told by the rule, is a told fact that agrees at any
+two points whose lists look the same to the caller: what `word_tells_nothing_new` and `refused_tells_nothing_new` ask of
+it. `rows` is the records of the resource read; what `f` compares them with is told by a rule of its own (`hf`). -/
+theorem told_read_agrees [DecidableEq V] (rows : Snap F V → List (Rec F V)) (R : Read F V) (list : Scope F V)
+    (mask : F → Scope F V) (f : Req F V → Rec F V → List (Rec F V) → Option Bool) {x y : Pt F V} (hf : f x.q x.r = f y.q y.r)
+    (hv : seen list mask x.σ (rows x.σ) = seen list mask y.σ (rows y.σ)) :
+    (When.fact (fun q σ _ r => f q r (R.answer σ (rows σ))) (R.told list mask)).Agree x y :=
+  fun h => by simp only [told_read_same h hv, hf]
+
+end OwnReads
+
 end Waits
 
 /-! ### Witnesses and controls: status (0), hold (8, hidden from the reader), author (6) -/
@@ -2054,5 +2289,169 @@ theorem refused_with_no_row_named :
   refine ⟨fun r _ => .cons (fun w hw => ?_) .nil, by decide⟩
   simp only [List.mem_cons, List.not_mem_nil, or_false] at hw
   rcases hw with rfl | rfl | rfl <;> simp [everyone, never, yes, held, When.Agree]
+
+/-! ### A read of one's own records: memberships with the member (0), the team (1), the state (3) and a review (4) -/
+
+/-- "The field is one of these". -/
+def isIn (f : ℕ) (vs : List ℕ) : Cnd ℕ ℕ := .test { reads := [f], val := fun _ r => (r f).map fun x => decide (x ∈ vs) }
+def isNull (f : ℕ) : Cnd ℕ ℕ := .test { reads := [f], val := fun _ r => some (r f).isNone }
+def always (b : Bool) : Cnd ℕ ℕ := .test { reads := [], val := fun _ _ => some b }
+/-- "The record 5 of another resource is there". -/
+def other5 : Cnd ℕ ℕ := .test { reads := [], data := true, val := fun σ _ => σ.map fun s => (s 5).isSome }
+
+def open_ : Scope ℕ ℕ := ⟨always true, always false⟩
+/-- People list their own memberships; and with a deny row. -/
+def ownList : Scope ℕ ℕ := ⟨isIn 0 [2], always false⟩
+def ownBut (deny : Cnd ℕ ℕ) : Scope ℕ ℕ := ⟨isIn 0 [2], deny⟩
+def showAll (_ : ℕ) : Scope ℕ ℕ := open_
+/-- The mask of the field `g` is `s`, and each other field is shown. -/
+def maskOf (g : ℕ) (s : Scope ℕ ℕ) : ℕ → Scope ℕ ℕ := fun f => if f = g then s else open_
+
+/-- A membership of `user` in `team`, active, with its review. -/
+def member (user team : ℕ) (review : Option ℕ := none) : Rec ℕ ℕ := fun f =>
+  if f = 0 then some user else if f = 1 then some team else if f = 3 then some 1 else if f = 4 then review else none
+
+/-- The caller's memberships in one of these teams. -/
+def inTeams (vs : List ℕ) : Read ℕ ℕ := { known := [(0, 2)], rest := isIn 1 vs }
+def count (R : Read ℕ ℕ) (σ : Snap ℕ ℕ) (l : List (Rec ℕ ℕ)) : ℕ := (R.answer σ l).length
+
+/-- Two worlds whose lists look the same to the caller, and the read does not count the same: no list of theirs gives it. -/
+def Leaks (R : Read ℕ ℕ) (list : Scope ℕ ℕ) (mask : ℕ → Scope ℕ ℕ) (σ σ' : Snap ℕ ℕ) (l l' : List (Rec ℕ ℕ)) : Prop :=
+  seen list mask σ l = seen list mask σ' l' ∧ count R σ l ≠ count R σ' l'
+
+theorem seen_eq {list : Scope ℕ ℕ} {mask : ℕ → Scope ℕ ℕ} {σ σ' : Snap ℕ ℕ} {l l' : List (Rec ℕ ℕ)}
+    (h : (l.filter fun r => list.sees (Cnd.ev σ r)) = [] ∧ (l'.filter fun r => list.sees (Cnd.ev σ' r)) = []) :
+    seen list mask σ l = seen list mask σ' l' := by simp only [seen, h.1, h.2, List.map_nil]
+
+theorem open_sees (σ : Snap ℕ ℕ) (r : Rec ℕ ℕ) : open_.sees (Cnd.ev σ r) = true := rfl
+
+/-- Witness: a department. People may list their own memberships and nobody's else; the bill asks for one in team 1 or 3, and
+for the vote of another. The count is told, and the word is given to a member, though the directory is closed to them;
+taken as untold, it takes the word away. A second member of the team, whom they may not see, changes nothing. -/
+theorem department_keeps_the_word :
+    let R := inTeams [1, 3]
+    let none_ (rows : Snap ℕ ℕ → List (Rec ℕ ℕ)) (t : Bool) : Row ℕ ℕ :=
+      ⟨false, .fact (fun _ σ _ _ => some (count R σ (rows σ) == 0)) t⟩
+    let bill rows t := [everyone, none_ rows t, needsApproval]
+    R.told ownList showAll = true ∧
+      word (bill (fun _ => [member 2 1]) (R.told ownList showAll)) noneSure uncited voted (at2 rw1) = true ∧
+      word (bill (fun _ => [member 2 1, member 7 1]) (R.told ownList showAll)) noneSure uncited voted (at2 rw1) = true ∧
+      word (bill (fun _ => [member 2 5]) (R.told ownList showAll)) noneSure uncited voted (at2 rw1) = false ∧
+      word (bill (fun _ => [member 2 1]) false) noneSure uncited voted (at2 rw1) = false := by decide
+
+/-- Witnesses: a literal in the read may settle a deny row (`state` is 1, and the list hides the ones that left, 2); a field
+that the read computes with must be shown too; a deny row on other data settles nothing; and the caller's own id is not what
+the law needs: with no known field, or with a team alone, the read is told where the rows show every such record. -/
+theorem told_by_a_literal :
+    let active : Read ℕ ℕ := { known := [(0, 2), (3, 1)], rest := isIn 1 [1, 3] }
+    active.told (ownBut (isIn 3 [2])) showAll = true ∧ (inTeams [1, 3]).told (ownBut (isIn 3 [2])) showAll = false ∧
+      Read.told { inTeams [1] with cols := [4] } ownList (maskOf 4 (ownBut (isIn 3 [2]))) = false ∧
+      Read.told { active with cols := [4] } ownList (maskOf 4 (ownBut (isIn 3 [2]))) = true ∧
+      (inTeams [1, 3]).told (ownBut (.and (isIn 0 [2]) other5)) showAll = false ∧
+      Read.told { known := [], rest := isIn 1 [1] } open_ showAll = true ∧
+      Read.told { known := [(1, 1)], rest := isIn 3 [1] } ⟨isIn 1 [1], always false⟩ showAll = true := by decide
+
+/-- The refuted variant: "is there a record of theirs that the list hides?", asked of the records. -/
+def toldByData (R : Read ℕ ℕ) (list : Scope ℕ ℕ) (σ : Snap ℕ ℕ) (l : List (Rec ℕ ℕ)) : Bool :=
+  l.all fun r => !R.picks σ r || list.sees (Cnd.ev σ r)
+
+/-- Control: judged by data. The list hides a membership under review. A caller with none is told, one with a hidden one is not,
+and their lists are both empty: that the word is missing says that there is something about them. By the rows it is missing for
+both. -/
+theorem told_by_data_tells :
+    let list := ownBut (isIn 4 [1])
+    let R := inTeams [1]
+    seen list showAll σ0 [] = seen list showAll σ0 [member 2 1 (some 1)] ∧
+      toldByData R list σ0 [] = true ∧ toldByData R list σ0 [member 2 1 (some 1)] = false ∧ R.told list showAll = false :=
+  ⟨seen_eq (by decide), by decide, by decide, by decide⟩
+
+/-- Control: a deny row of the list on another field, left out of account because the known fields do not say it: the count
+has the record under review, and the list does not. -/
+theorem deny_row_left_out_tells :
+    let list := ownBut (isIn 4 [1])
+    let R := inTeams [1]
+    Leaks R list showAll σ0 σ0 [] [member 2 1 (some 1)] ∧ R.told { list with deny := always false } showAll = true ∧
+      R.told list showAll = false :=
+  ⟨⟨seen_eq (by decide), by decide⟩, by decide, by decide⟩
+
+/-- The refuted variant: the condition judged on the record that has the known fields and nothing else, a field that is not
+known taken as empty. -/
+def onHand (known : List (ℕ × ℕ)) (c : Cnd ℕ ℕ) : Option Bool := c.ev σ0 (hand known)
+
+/-- Control: a test for null on a field that is not known, answered by its absence: "it has a review" is FALSE of the record in
+hand, and the list hides the one that has. -/
+theorem null_test_on_absence_tells :
+    let list := ownBut (.not (isNull 4))
+    let R := inTeams [1]
+    Leaks R list showAll σ0 σ0 [] [member 2 1 (some 1)] ∧ list.sees (onHand R.known) = true ∧ R.told list showAll = false :=
+  ⟨⟨seen_eq (by decide), by decide⟩, by decide, by decide⟩
+
+theorem seen_one {list : Scope ℕ ℕ} {mask : ℕ → Scope ℕ ℕ} {r r' : Rec ℕ ℕ} (h : list.sees (Cnd.ev σ0 r) = true)
+    (h' : list.sees (Cnd.ev σ0 r') = true)
+    (hf : ∀ f, (if (mask f).sees (Cnd.ev σ0 r) then r f else none) = if (mask f).sees (Cnd.ev σ0 r') then r' f else none) :
+    seen list mask σ0 [r] = seen list mask σ0 [r'] := by
+  simp only [seen, List.filter_cons, h, h', ite_true, List.filter_nil, List.map_cons, List.map_nil, funext hf]
+
+/-- Controls: a field that the read tests is masked. The team, on every record: one team or another, the same list. The member
+itself, where a team shows all its records and hides whose they are: the count says which are the caller's. The team, shown
+where a get shows the record, by rows that give a get less than a list (`state` 2 alone): the mask that a GET is given leaves
+such a field out, since its record is in the get's scope, and a list's does not. With the masks left out each is told. -/
+theorem masked_field_tells :
+    let no_ : Scope ℕ ℕ := ⟨always false, always false⟩
+    let R := inTeams [1]
+    let leaks (list : Scope ℕ ℕ) (mask : ℕ → Scope ℕ ℕ) (r r' : Rec ℕ ℕ) : Prop :=
+      Leaks R list mask σ0 σ0 [r] [r'] ∧ R.told list showAll = true ∧ R.told list mask = false
+    leaks ownList (maskOf 1 no_) (member 2 1) (member 2 5) ∧ leaks open_ (maskOf 0 no_) (member 2 1) (member 7 1) ∧
+      leaks ownList (maskOf 1 (ownBut (.not (isIn 3 [2])))) (member 2 1) (member 2 5) := by
+  refine ⟨⟨⟨seen_one (by decide) (by decide) fun f => ?_, by decide⟩, by decide, by decide⟩,
+    ⟨⟨seen_one (by decide) (by decide) fun f => ?_, by decide⟩, by decide, by decide⟩,
+    ⟨⟨seen_one (by decide) (by decide) fun f => ?_, by decide⟩, by decide, by decide⟩⟩
+  · by_cases h : f = 1
+    · subst h; decide
+    · simp [maskOf, h, member, open_sees]
+  · by_cases h : f = 0
+    · subst h; decide
+    · simp [maskOf, h, member, open_sees]
+  · by_cases h : f = 1
+    · subst h; decide
+    · simp [maskOf, h, member, open_sees]
+
+/-- Control: `known` holds values, and "the review is empty" is none, though it stands at the top of the read. The review is
+shown only while it is empty, so a list with a hidden one looks the same; with the empty review taken as known, its mask is
+TRUE. -/
+theorem null_is_not_known :
+    let mask := maskOf 4 (ownBut (.not (isNull 4)))
+    let R : Read ℕ ℕ := { known := [(0, 2)], rest := isNull 4 }
+    Leaks R ownList mask σ0 σ0 [member 2 1] [member 2 1 (some 1)] ∧ (mask 4).sees (onHand R.known) = true ∧
+      R.told ownList mask = false := by
+  refine ⟨⟨seen_one (by decide) (by decide) fun f => ?_, by decide⟩, by decide, by decide⟩
+  by_cases h : f = 4
+  · subst h; decide
+  · simp [maskOf, h, member, open_sees]
+
+/-- Control: a test under an `or` is not known: "theirs, or in team 1" counts the others of the team. -/
+theorem test_under_or_is_not_known :
+    let either := Cnd.or (isIn 0 [2]) (isIn 1 [1])
+    Leaks { known := [], rest := either } ownList showAll σ0 σ0 [] [member 7 1] ∧
+      Read.told { known := [(0, 2)], rest := either } ownList showAll = true ∧
+      Read.told { known := [], rest := either } ownList showAll = false :=
+  ⟨⟨seen_eq (by decide), by decide⟩, by decide, by decide⟩
+
+/-- Control: a test of the read that reads other data: the same list, one membership of theirs, and the count says whether the
+record 5 is there, which nobody has told them. -/
+theorem other_data_in_the_read_tells :
+    let R : Read ℕ ℕ := { known := [(0, 2)], rest := other5 }
+    Leaks R ownList showAll σ0 (fun i => if i = 5 then some (member 7 1) else none) [member 2 1] [member 2 1] ∧
+      R.told ownList showAll = false :=
+  ⟨⟨rfl, by decide⟩, by decide⟩
+
+/-- Control: the rule does NOT earn the flag of a count whose only test is the caller's id, where the list hides one of
+theirs: the number has it. An application that calls such a count told decides that a caller may know how many records are
+about them, the ones they may not read among them. -/
+theorem bare_own_count_tells :
+    let list := ownBut (isIn 4 [1])
+    let R : Read ℕ ℕ := { known := [(0, 2)], rest := always true }
+    Leaks R list showAll σ0 σ0 [] [member 2 1 (some 1)] ∧ R.told list showAll = false ∧ R.told ownList showAll = true :=
+  ⟨⟨seen_eq (by decide), by decide⟩, by decide, by decide⟩
 
 end Z0Laws.Controls
