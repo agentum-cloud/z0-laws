@@ -84,6 +84,7 @@ import Z0laws.Pages
 import Z0laws.PageLogin
 import Z0laws.Writable
 import Z0laws.ScopeCheck
+import Z0laws.ReleaseScopes
 import Z0laws.OidcScope
 import Z0laws.Offboard
 import Z0laws.IdentityPredicates

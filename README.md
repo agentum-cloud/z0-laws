@@ -11,7 +11,7 @@ the table does not name.
 | Group | Modules |
 |---|---|
 | The write path and the policy | `Policy`, `Reference`, `Unique`, `Expand`, `Layers`, `Pipeline`, `Compile`, `Seams`, `Secret`, `SecretDigest`, `Sealed`, `Mask`, `MaskWrite`, `Replay`, `RefScope`, `SetWrite`, `Audit` |
-| Scopes, grants and principals | `Scopes`, `ScopeCheck`, `ScopeRefusal`, `Actions`, `Controls`, `Grants`, `Approval`, `ApprovalRequest`, `Kinds`, `Delegation`, `Anonymous`, `Public`, `Audience`, `OverridePaths`, `OwnLists`, `Writable`, `Contains`, `Pages`, `PageLogin` |
+| Scopes, grants and principals | `Scopes`, `ScopeCheck`, `ReleaseScopes`, `ScopeRefusal`, `Actions`, `Controls`, `Grants`, `Approval`, `ApprovalRequest`, `Kinds`, `Delegation`, `Anonymous`, `Public`, `Audience`, `OverridePaths`, `OwnLists`, `Writable`, `Contains`, `Pages`, `PageLogin` |
 | Decision tables and conditions | `Tables`, `Sources`, `Records`, `Conditions`, `Cond3`, `Decisions`, `CountRow`, `Engine`, `Path`, `Builtins`, `Intersects`, `SetTheory`, `ValueBounds`, `ValueOut` |
 | Modules and handlers | `ModuleWrite`, `OnlyEffect`, `ConfirmFact`, `HookSetEdit`, `FirstRules` |
 | Identity and OAuth | `Tokens`, `RefreshLimits`, `Otp`, `Throttle`, `SigningKeys`, `Mfa`, `ResetFactors`, `StepUp`, `Session`, `SessionRecord`, `SessionAsk`, `IdentityPredicates`, `IdentityWrites`, `Offboard`, `Invite`, `Accounts`, `CredTx`, `Passkey`, `Logout`, `OAuth`, `OAuthSpec`, `OidcScope`, `Chunks` |
