@@ -1451,28 +1451,44 @@ end Link
 
 /-! ## Doors: the sign-in modes per OAuth client
 
-The rule: "the admin chooses, per OAuth client, `closed`, `invitation` or `open`; no default and no
-mapping by purpose in code; a client created with no mode is 400; a client a registration (RFC 7591) or CIMD made has no
-mode until an admin chooses one, and admits no door until then".
+The rule: "the admin chooses, per OAuth client, `closed`, `invitation` or `open`; a client that an admin or a deploy
+makes without a mode is `invitation`; a client a registration (RFC 7591) or CIMD made has no mode until an admin chooses
+one, and admits no door until then; a mode that is cleared admits none; no door opens on a client that is there without
+somebody's word; `open` is never a default, a parameter or a registrant's wish".
 
-Model. Clients and their stored mode (`none`: no choice made); an account made through a client and a door (`accept`:
-an invitation accepted; `signup`: a self sign-up, by address or by an IdP proof). `dstep` is one transaction: `create`
-(an admin's API create or a static spec: a mode required), `register` (RFC 7591 or CIMD: stores none), `patch` (an
-admin's), `make` (the door reads the client's stored mode in the same transaction). `DCfg` holds the broken designs:
-`global` (a deploy switch, `identity.signup.open`, admits a sign-up whatever the client's mode), `regPicks` (the
-registration stores the mode its body asks) and `dflt` (a create with no mode stores a default).
+The guarantee is stated on doors, not on modes: a door that is open was opened by somebody's word or, the accept alone,
+by a create that names no mode, and that door admits only somebody a person invited.
+
+Model. Clients and their stored mode (`none`: no choice made; `invitation` is the stored value `invitation_only`); an
+account made through a client and a door (`accept`: an invitation accepted; `signup`: a self sign-up, by address or by
+an IdP proof). `dstep` is one transaction: `create` (an admin's API create or a deploy's seed record; with no mode it
+stores `DCfg.dflt`), `register` (RFC 7591 or CIMD: stores none), `patch` (an admin's that names the mode, `none` clears
+it; a replace that names a mode is one too), `replace` (a replace that leaves the mode out or says null; the model lets
+it store any mode that admits no door the client's mode did not, z0 stores none, which shuts every door), `make` (the
+door reads the client's stored mode in the same transaction). `DCfg` holds the broken designs: `global` (a deploy
+switch, `identity.signup.open`, admits a sign-up whatever the client's mode), `regPicks` (a registration is stored as a
+create is: the mode its body asks, or the default), `dflt` (another default than `invitation`) and `putDflt` (a replace
+that leaves the mode out stores the default).
 
 The bridge to Link: no theorem joins `DSt` and `LSt`. D3 is the joint rule: the Link's `signup` and `accept` events
 run only inside a `make` this model admits (the door reads the mode in the same transaction as it writes the challenge
 or the link).
 
 Laws. `doors_of_mode` (`closed ↦ ∅`, `invitation ↦ {accept}`, `open ↦ {accept, signup}`, no mode `↦ ∅`; monotone);
-`account_through_admitted_door` (every account came through a client whose stored mode then admitted its door, a mode an
-admin's create or patch wrote; a client with no mode admits none; every stored mode an admin wrote). Witness
-`doors_witness`. Controls `global_switch_bypasses`, `picked_mode_breaks`, `default_mode_breaks`.
+`default_is_by_invitation` (a create with no mode is admitted, its client admits the accept and no sign-up, and no other
+client's mode moves); `account_through_admitted_door` (every account came through a client whose stored mode then
+admitted its door, a door opened before; a client with no mode admits none; every door a stored mode admits was opened,
+`Opened`); `open_is_a_word` (a client stored `open` was created or patched `open` by name); `no_word_no_door` (over any
+run with no patch that gives a client a mode, the client admits no door but those it admitted at the start: a registered and
+a closed client stay shut; a door may shut); `last_word` (the same after a patch, against the mode it wrote: a cleared
+client admits nothing until a patch gives it a mode). Witness `doors_witness`. Controls `global_switch_bypasses`,
+`picked_mode_breaks`, `open_default_breaks`, `replace_default_breaks`.
+
+What it does NOT say. Who may create or patch a client, and with which mode: that is the rows (D7). That a person who
+accepts was invited by somebody who may: `Invite` and the rows.
 
 The verify of a sign-up (`VSt`, `vstep`). A sign-up through a client makes its account unverified and records the
-client (`users.signup_client`, `VUser.door`); its verify (the code that proves the address, the sign-up's own or one
+client (`users.signup_client_id`, `VUser.door`); its verify (the code that proves the address, the sign-up's own or one
 sent again) reads that door and the client's stored mode in its transaction and admits only a mode that admits the
 sign-up now. An account made another way (an admin, the owner, a sign-up with no client while the provider was off)
 has no door and its verify asks none: the rules in force when it was made admitted it. `self_has_door`: from a store
@@ -1485,19 +1501,32 @@ admin-made account verifies with no door). Control `door_lost_skips` (a store wi
 through a client now closed, its door lost, verifies).
 
 The world the Go must make true:
-* (D1) `oauth_clients.signup` nullable, no default; an API or static create without it: 400 `/signup` `required`; a
-  static spec without it fails `New`.
-* (D2) a registration or CIMD client stores NULL whatever its body says.
+* (D1) `oauth_clients.signup_mode` nullable, no default of the column: a client stored with none before the default came
+  keeps none. An API create or a seed record that leaves it out, or says null, stores `invitation`; a value that is no
+  mode is refused.
+* (D2) a registration stores NULL whatever its body says or leaves out: the default is not for it. A CIMD client has no
+  row, so no mode.
 * (D3) the sign-up door reads the client's mode in its transaction and admits only `open`; the accept admits
   `invitation` or `open`; NULL or `closed`: the same 404 `no_such_path` and 401 `invalid_invitation` as today.
 * (D4) with the provider, `identity.signup.open` is not declared and `New` refuses `SignupOpen` with an `Issuer`.
-* (D5) only an admin's create or patch writes `signup` (the body or the spec; no code path writes it).
-* (D6) every sign-up through a client writes that client on its user row (`users.signup_client`) in its create; the
-  column is immutable and no other path writes it (an admin's or the owner's create, a sign-up with no client: NULL);
-  a verify of an account with a `signup_client` (the sign-up's own code or one sent again) reads the client's
-  `signup` in the verify's transaction and admits only `open`, else 401 `invalid_code` with nothing kept; NULL asks
-  no client. Tests: each sign-up path through a client stores `signup_client`; a client patched `closed` between the
+* (D5) only an admin's create, patch or replace, or a seed record, writes `signup_mode`. The default is a create's
+  alone: neither a patch nor a replace takes it. A patch to null stores NULL, and a patch that does not name the mode
+  leaves it as it is, NULL too. A replace (PUT) that leaves the mode out or says null stores NULL, whatever was there:
+  the client then admits nobody until a patch or a replace names a mode, and a sign-up that waits for its code is
+  refused at its verify. The model asks less (no door opens): that it is NULL the Go test alone holds. Tests: a PUT
+  without the mode and a PUT with null, over each mode and over NULL, store NULL; a PUT that names a mode stores it; a
+  patch of the name of a client leaves its mode, NULL too.
+* (D6) every sign-up through a client writes that client on its user row (`users.signup_client_id`) in its create; the
+  column is immutable and no other path writes it (an admin's or the owner's create, a sign-up with no client: NULL); a
+  verify of an account with a `signup_client_id` (the sign-up's own code or one sent again) reads the client's
+  `signup_mode` in the verify's transaction and admits only `open`, else 401 `invalid_code` with nothing kept; NULL asks
+  no client. Tests: each sign-up path through a client stores `signup_client_id`; a client patched `closed` between the
   sign-up and the verify: refused; an admin-made unverified account: its verify is admitted.
+* (D7) the rows judge a create with the default in it: a row that lets somebody make `closed` clients only refuses a
+  create that leaves the mode out.
+* (D8) a client that was deleted never comes back, and its `client_id` is given to no other: no restore, ids drawn at
+  random at a create and at a registration, a seed record made at the first install only. The model has no delete, so a
+  client is there for ever; an id that came back through a create with no mode would open a door on it with no word.
 -/
 
 section Doors
@@ -1538,26 +1567,37 @@ structure DSt where
 inductive DEv
   | create (c : ℕ) (m : Option SignupMode)
   | register (c : ℕ) (m : Option SignupMode)
-  | patch (c : ℕ) (m : SignupMode)
+  /-- A write that names the mode; `none` clears it. -/
+  | patch (c : ℕ) (m : Option SignupMode)
+  /-- A replace that leaves the mode out or says null, and stores `r`. -/
+  | replace (c : ℕ) (r : Option SignupMode)
   | make (u : Actor) (c : ℕ) (d : Door)
   deriving DecidableEq, Repr
 
 structure DCfg where
   regPicks : Bool := false
   global : Bool := false
-  /-- The broken design: a create with no mode stores this default. -/
-  dflt : Option SignupMode := none
+  /-- What a create with no mode stores. -/
+  dflt : SignupMode := .invitation
+  putDflt : Bool := false
 
 def modeOf (s : DSt) (c : ℕ) : Option (Option SignupMode) :=
   (s.modes.find? (fun p => decide (p.1 = c))).map (·.2)
 
+def addMode (s : DSt) (c : ℕ) (m : Option SignupMode) : DSt := { s with modes := s.modes ++ [(c, m)] }
+
+def setMode (s : DSt) (c : ℕ) (m : Option SignupMode) : DSt :=
+  { s with modes := s.modes.map (fun p => if p.1 = c then (c, m) else p) }
+
 def dstep (g : DCfg) (s : DSt) : DEv → Option DSt
-  | .create c m => if (modeOf s c).isNone ∧ (m.or g.dflt).isSome
-      then some { s with modes := s.modes ++ [(c, m.or g.dflt)] } else none
+  | .create c m => if (modeOf s c).isNone then some (addMode s c (some (m.getD g.dflt))) else none
   | .register c m => if (modeOf s c).isNone
-      then some { s with modes := s.modes ++ [(c, if g.regPicks then m else none)] } else none
-  | .patch c m => if (modeOf s c).isSome
-      then some { s with modes := s.modes.map (fun p => if p.1 = c then (c, some m) else p) } else none
+      then some (addMode s c (if g.regPicks then some (m.getD g.dflt) else none)) else none
+  | .patch c m => if (modeOf s c).isSome then some (setMode s c m) else none
+  | .replace c r => match modeOf s c with
+    | some mo => if (∀ d ∈ doors r, d ∈ doors mo) ∨ (g.putDflt = true ∧ r = some g.dflt)
+        then some (setMode s c r) else none
+    | none => none
   | .make u c d => match modeOf s c with
     | some mo => if d ∈ doors mo ∨ (g.global = true ∧ d = .signup)
         then some { s with accts := s.accts ++ [(u, c, d)] } else none
@@ -1568,14 +1608,17 @@ inductive DReach (g : DCfg) : List (DSt × DEv) → DSt → Prop
   | step {tr : List (DSt × DEv)} {s s' : DSt} (e : DEv) : DReach g tr s → dstep g s e = some s' →
       DReach g (tr ++ [(s, e)]) s'
 
-/-- An admin's create or patch wrote mode `m` on client `c`. -/
-def AdminSet (tr : List (DSt × DEv)) (c : ℕ) (m : SignupMode) : Prop :=
-  ∃ x ∈ tr, x.2 = .create c (some m) ∨ x.2 = .patch c m
+/-- The event `e` opens the door `d` of client `c`: a create or a patch that names a mode which admits `d`, or, for the
+accept alone, a create (an admin's or a deploy's, never a registration) that names none. -/
+def Opens (e : DEv) (c : ℕ) (d : Door) : Prop :=
+  (∃ m, (e = .create c (some m) ∨ e = .patch c (some m)) ∧ d ∈ doors (some m)) ∨ (e = .create c none ∧ d = .accept)
+
+def Opened (tr : List (DSt × DEv)) (c : ℕ) (d : Door) : Prop := ∃ x ∈ tr, Opens x.2 c d
 
 def DInv (tr : List (DSt × DEv)) (s : DSt) : Prop :=
-  (∀ a ∈ s.accts, ∃ x ∈ tr, x.2 = .make a.1 a.2.1 a.2.2 ∧
-    ∃ m, modeOf x.1 a.2.1 = some (some m) ∧ a.2.2 ∈ doors (some m) ∧ AdminSet tr a.2.1 m) ∧
-  ∀ p ∈ s.modes, ∀ m, p.2 = some m → AdminSet tr p.1 m
+  (∀ a ∈ s.accts, ∃ pre s0 post, tr = pre ++ (s0, .make a.1 a.2.1 a.2.2) :: post ∧
+    (∃ m, modeOf s0 a.2.1 = some (some m) ∧ a.2.2 ∈ doors (some m)) ∧ Opened pre a.2.1 a.2.2) ∧
+  ∀ p ∈ s.modes, ∀ d ∈ doors p.2, Opened tr p.1 d
 
 theorem modeOf_mem {s : DSt} {c : ℕ} {mo : Option SignupMode} (h : modeOf s c = some mo) : (c, mo) ∈ s.modes := by
   unfold modeOf at h
@@ -1589,90 +1632,260 @@ theorem modeOf_mem {s : DSt} {c : ℕ} {mo : Option SignupMode} (h : modeOf s c 
     subst ha
     exact List.mem_of_find?_eq_some hx
 
-theorem adminSet_mono {tr : List (DSt × DEv)} {c : ℕ} {m : SignupMode} (x : DSt × DEv) (h : AdminSet tr c m) :
-    AdminSet (tr ++ [x]) c m := by
+theorem modeOf_add (s : DSt) (c : ℕ) (m : Option SignupMode) (c' : ℕ) :
+    modeOf (addMode s c m) c' = (modeOf s c').or (if c = c' then some m else none) := by
+  unfold modeOf addMode
+  rw [List.find?_append]
+  cases s.modes.find? (fun p => decide (p.1 = c')) <;> by_cases h : c = c' <;> simp [h]
+
+theorem modeOf_set (s : DSt) (c : ℕ) (m : Option SignupMode) (c' : ℕ) :
+    modeOf (setMode s c m) c' = if c' = c then (modeOf s c').map (fun _ => m) else modeOf s c' := by
+  obtain ⟨L, A⟩ := s
+  unfold modeOf setMode
+  induction L with
+  | nil => simp
+  | cons p L ih =>
+    simp only [List.map_cons, List.find?_cons] at ih ⊢
+    by_cases h : p.1 = c <;> by_cases h' : c' = c <;> by_cases h'' : p.1 = c' <;> simp_all
+
+theorem opened_mono {tr : List (DSt × DEv)} {c : ℕ} {d : Door} (x : DSt × DEv) (h : Opened tr c d) :
+    Opened (tr ++ [x]) c d := by
   obtain ⟨y, hy, he⟩ := h; exact ⟨y, List.mem_append_left _ hy, he⟩
 
-theorem dstep_inv {g : DCfg} (hr : g.regPicks = false) (hgl : g.global = false) (hd : g.dflt = none)
-    {tr : List (DSt × DEv)} {s s' : DSt}
-    {e : DEv} (hi : DInv tr s) (h : dstep g s e = some s') : DInv (tr ++ [(s, e)]) s' := by
+theorem dstep_inv {g : DCfg} (hr : g.regPicks = false) (hgl : g.global = false) (hd : g.dflt = .invitation)
+    (hp : g.putDflt = false) {tr : List (DSt × DEv)} {s s' : DSt} {e : DEv} (hi : DInv tr s)
+    (h : dstep g s e = some s') : DInv (tr ++ [(s, e)]) s' := by
   obtain ⟨ha, hm⟩ := hi
-  have oldA : ∀ a ∈ s.accts, ∃ x ∈ tr ++ [(s, e)], x.2 = .make a.1 a.2.1 a.2.2 ∧
-      ∃ m, modeOf x.1 a.2.1 = some (some m) ∧ a.2.2 ∈ doors (some m) ∧ AdminSet (tr ++ [(s, e)]) a.2.1 m := by
+  have oldA : ∀ a ∈ s.accts, ∃ pre s0 post, tr ++ [(s, e)] = pre ++ (s0, .make a.1 a.2.1 a.2.2) :: post ∧
+      (∃ m, modeOf s0 a.2.1 = some (some m) ∧ a.2.2 ∈ doors (some m)) ∧ Opened pre a.2.1 a.2.2 := by
     intro a h'
-    obtain ⟨x, hx, he, m, h1, h2, h3⟩ := ha a h'
-    exact ⟨x, List.mem_append_left _ hx, he, m, h1, h2, adminSet_mono _ h3⟩
-  have oldM : ∀ p ∈ s.modes, ∀ m, p.2 = some m → AdminSet (tr ++ [(s, e)]) p.1 m :=
-    fun p h' m hp => adminSet_mono _ (hm p h' m hp)
-  have self : ∀ c m, (e = .create c (some m) ∨ e = .patch c m) → AdminSet (tr ++ [(s, e)]) c m :=
-    fun c m he => ⟨(s, e), List.mem_append_right _ (List.mem_singleton_self _), he⟩
+    obtain ⟨pre, s0, post, rfl, h1⟩ := ha a h'
+    exact ⟨pre, s0, post ++ [(s, e)], by simp, h1⟩
+  have oldM : ∀ p ∈ s.modes, ∀ d ∈ doors p.2, Opened (tr ++ [(s, e)]) p.1 d :=
+    fun p h' d hd => opened_mono _ (hm p h' d hd)
+  have self : ∀ c d, Opens e c d → Opened (tr ++ [(s, e)]) c d :=
+    fun c d he => ⟨(s, e), List.mem_append_right _ (List.mem_singleton_self _), he⟩
+  -- a write of one client's mode keeps the invariant when every door of the new mode was opened
+  have add : ∀ c m, (∀ d ∈ doors m, Opened (tr ++ [(s, e)]) c d) → DInv (tr ++ [(s, e)]) (addMode s c m) := by
+    refine fun c m hn => ⟨oldA, fun p h' => ?_⟩
+    rcases List.mem_append.1 h' with h' | h'
+    · exact oldM p h'
+    · rw [List.mem_singleton.1 h']; exact hn
+  have set : ∀ c m, (∀ d ∈ doors m, Opened (tr ++ [(s, e)]) c d) → DInv (tr ++ [(s, e)]) (setMode s c m) := by
+    refine fun c m hn => ⟨oldA, fun p h' => ?_⟩
+    obtain ⟨q, hq, rfl⟩ := List.mem_map.1 h'
+    split_ifs
+    · exact hn
+    · exact oldM q hq
   cases e with
   | create c m =>
     simp only [dstep] at h; split_ifs at h; cases h
-    refine ⟨oldA, fun p h' m' hp => ?_⟩
-    rcases List.mem_append.1 h' with h' | h'
-    · exact oldM p h' m' hp
-    · rw [List.mem_singleton.1 h'] at hp ⊢; simp only [hd, Option.or_none] at hp; subst hp
-      exact self c m' (.inl rfl)
+    refine add _ _ fun d hdm => self c d ?_
+    cases m with
+    | none => exact .inr ⟨rfl, by simpa [hd, doors] using hdm⟩
+    | some m => exact .inl ⟨m, .inl rfl, hdm⟩
   | register c m =>
     simp only [dstep, hr, Bool.false_eq_true, ↓reduceIte] at h; split_ifs at h; cases h
-    refine ⟨oldA, fun p h' m' hp => ?_⟩
-    rcases List.mem_append.1 h' with h' | h'
-    · exact oldM p h' m' hp
-    · rw [List.mem_singleton.1 h'] at hp; simp at hp
+    exact add _ _ fun d hdm => by simp [doors] at hdm
   | patch c m =>
     simp only [dstep] at h; split_ifs at h; cases h
-    refine ⟨oldA, fun p h' m' hp => ?_⟩
-    obtain ⟨q, hq, rfl⟩ := List.mem_map.1 h'
-    by_cases hqc : q.1 = c
-    · rw [if_pos hqc] at hp ⊢
-      have e : m = m' := by simpa using hp
-      subst e; exact self c m (.inr rfl)
-    · rw [if_neg hqc] at hp ⊢; exact oldM q hq m' hp
+    refine set _ _ fun d hdm => self c d ?_
+    cases m with
+    | none => simp [doors] at hdm
+    | some m => exact .inl ⟨m, .inr rfl, hdm⟩
+  | replace c r =>
+    cases hmo : modeOf s c with
+    | none => simp [dstep, hmo] at h
+    | some mo =>
+      simp only [dstep, hmo] at h; split_ifs at h with hw; cases h
+      have hw' : ∀ d ∈ doors r, d ∈ doors mo := by simpa [hp] using hw
+      exact set _ _ fun d hdm => oldM (c, mo) (modeOf_mem hmo) d (hw' d hdm)
   | make u c d =>
     cases hmo : modeOf s c with
     | none => simp [dstep, hmo] at h
     | some mo =>
-      simp only [dstep, hmo] at h; split_ifs at h with hd; cases h
+      simp only [dstep, hmo] at h; split_ifs at h with hdo; cases h
+      have hd' : d ∈ doors mo := by simpa [hgl] using hdo
       refine ⟨fun a h' => ?_, oldM⟩
       rcases List.mem_append.1 h' with h' | h'
       · exact oldA a h'
       · rw [List.mem_singleton.1 h']
         cases mo with
-        | none => simp [doors, hgl] at hd
-        | some m =>
-          have hd' : d ∈ doors (some m) := by simpa [hgl] using hd
-          exact ⟨(s, .make u c d), List.mem_append_right _ (List.mem_singleton_self _), rfl, m, hmo, hd',
-            adminSet_mono _ (hm (c, some m) (modeOf_mem hmo) m rfl)⟩
+        | none => simp [doors] at hd'
+        | some m => exact ⟨tr, s, [], rfl, ⟨m, hmo, hd'⟩, hm (c, some m) (modeOf_mem hmo) d hd'⟩
 
-/-- Rule: "every account a door made came through a client whose stored mode then admitted that door, a mode an
-admin's create or patch wrote; a client with no mode admits no door; every stored mode is one an admin's create or patch
-wrote (no default, no registration's pick)". -/
+/-- Rule: "a client that an admin or a deploy makes without a mode is by invitation": such a create of a new client is
+admitted, an accept goes through the client and a sign-up does not, and the mode of every other client is what it
+was. -/
+theorem default_is_by_invitation {g : DCfg} (hgl : g.global = false) (hd : g.dflt = .invitation) {s : DSt} {c : ℕ}
+    (hc : modeOf s c = none) :
+    ∃ s', dstep g s (.create c none) = some s' ∧ modeOf s' c = some (some .invitation) ∧
+      (∀ u, (dstep g s' (.make u c .accept)).isSome = true ∧ dstep g s' (.make u c .signup) = none) ∧
+      ∀ c' ≠ c, modeOf s' c' = modeOf s c' := by
+  have hm : modeOf (addMode s c (some .invitation)) c = some (some .invitation) := by simp [modeOf_add, hc]
+  refine ⟨addMode s c (some .invitation), by simp [dstep, hc, hd], hm, fun u => ?_, fun c' h => ?_⟩
+  · simp [dstep, hm, doors, hgl]
+  · simp [modeOf_add, h.symm]
+
+/-- Rule: "every account a door made came through a client whose stored mode then admitted that door, a door somebody
+had opened before; a client with no mode admits no door; every door a stored mode admits was opened by an admin's or a
+deploy's word, or, the accept alone, by their create that said nothing". -/
 theorem account_through_admitted_door {g : DCfg} (hr : g.regPicks = false) (hgl : g.global = false)
-    (hd : g.dflt = none) {tr : List (DSt × DEv)} {s : DSt} (hs : DReach g tr s) :
-    (∀ a ∈ s.accts, ∃ x ∈ tr, x.2 = .make a.1 a.2.1 a.2.2 ∧
-      ∃ m, modeOf x.1 a.2.1 = some (some m) ∧ a.2.2 ∈ doors (some m) ∧ AdminSet tr a.2.1 m) ∧
+    (hd : g.dflt = .invitation) (hp : g.putDflt = false) {tr : List (DSt × DEv)} {s : DSt} (hs : DReach g tr s) :
+    (∀ a ∈ s.accts, ∃ pre s0 post, tr = pre ++ (s0, .make a.1 a.2.1 a.2.2) :: post ∧
+      (∃ m, modeOf s0 a.2.1 = some (some m) ∧ a.2.2 ∈ doors (some m)) ∧ Opened pre a.2.1 a.2.2) ∧
     (∀ c, modeOf s c = some none → ∀ u d, dstep g s (.make u c d) = none) ∧
-    ∀ p ∈ s.modes, ∀ m, p.2 = some m → AdminSet tr p.1 m := by
+    ∀ p ∈ s.modes, ∀ d ∈ doors p.2, Opened tr p.1 d := by
   have hi : DInv tr s := by
     induction hs with
     | nil => exact ⟨fun a h => by simp at h, fun p h => by simp at h⟩
-    | step e _ h ih => exact dstep_inv hr hgl hd ih h
+    | step e _ h ih => exact dstep_inv hr hgl hd hp ih h
   refine ⟨hi.1, fun c hc u d => ?_, hi.2⟩
   simp [dstep, hc, doors, hgl]
 
-/-- Witness (`doors_of_mode`, `account_through_admitted_door`): "client 1 in `invitation` refuses a sign-up and admits an
-accept; client 2 `closed` refuses both; client 3 `open` admits both; a create with no mode is refused (400); a
-registration asking `open` stores none and admits nothing until an admin's patch". -/
+/-- Rule: "`open` never by a default, a parameter or a registrant": a client stored `open` was created or patched `open`
+by name. -/
+theorem open_is_a_word {g : DCfg} (hr : g.regPicks = false) (hd : g.dflt = .invitation) {tr : List (DSt × DEv)}
+    {s : DSt} (hs : DReach g tr s) {c : ℕ} (hc : modeOf s c = some (some .«open»)) :
+    ∃ x ∈ tr, x.2 = .create c (some .«open») ∨ x.2 = .patch c (some .«open») := by
+  induction hs with
+  | nil => simp [modeOf] at hc
+  | @step tr s s' e _ h ih =>
+    have old : modeOf s c = some (some .«open») →
+        ∃ x ∈ tr ++ [(s, e)], x.2 = .create c (some .«open») ∨ x.2 = .patch c (some .«open») := fun h' => by
+      obtain ⟨x, hx, he⟩ := ih h'; exact ⟨x, List.mem_append_left _ hx, he⟩
+    have self : (e = .create c (some .«open») ∨ e = .patch c (some .«open»)) →
+        ∃ x ∈ tr ++ [(s, e)], x.2 = .create c (some .«open») ∨ x.2 = .patch c (some .«open») :=
+      fun he => ⟨(s, e), List.mem_append_right _ (List.mem_singleton_self _), he⟩
+    cases e with
+    | create c' m =>
+      simp only [dstep] at h; split_ifs at h; cases h
+      rw [modeOf_add] at hc
+      cases hmo : modeOf s c with
+      | some mo => exact old (by simpa [hmo] using hc)
+      | none =>
+        rw [hmo, Option.none_or] at hc; split_ifs at hc with h'
+        subst h'
+        cases m with
+        | none => simp [hd] at hc
+        | some m => exact self (.inl (by simpa using hc))
+    | register c' m =>
+      simp only [dstep, hr, Bool.false_eq_true, ↓reduceIte] at h; split_ifs at h; cases h
+      rw [modeOf_add] at hc
+      cases hmo : modeOf s c with
+      | some mo => exact old (by simpa [hmo] using hc)
+      | none => rw [hmo, Option.none_or] at hc; split_ifs at hc; cases hc
+    | patch c' m =>
+      simp only [dstep] at h; split_ifs at h; cases h
+      rw [modeOf_set] at hc
+      split_ifs at hc with h'
+      · subst h'
+        obtain ⟨_, -, hm⟩ := Option.map_eq_some_iff.1 hc
+        exact self (.inr (by rw [hm]))
+      · exact old hc
+    | replace c' r =>
+      cases hmo : modeOf s c' with
+      | none => simp [dstep, hmo] at h
+      | some mo =>
+        simp only [dstep, hmo] at h; split_ifs at h with hw; cases h
+        rw [modeOf_set] at hc
+        split_ifs at hc with h'
+        · subst h'
+          obtain ⟨_, -, hm⟩ := Option.map_eq_some_iff.1 hc
+          subst hm
+          rcases hw with hw | ⟨-, hw⟩
+          · refine old (hmo.trans ?_)
+            have := hw .signup (by simp [doors])
+            rcases mo with _ | _ | _ | _ <;> simp_all [doors]
+          · simp [hd] at hw
+        · exact old hc
+    | make u c' d =>
+      simp only [dstep] at h; split at h
+      · split_ifs at h; cases h; exact old hc
+      · cases h
+
+/-- Rule: "no door opens on a client that is there without somebody's word": from any store, over any run with no patch
+that gives client `c` a mode, `c` admits no door but those it admitted at the start. With `none` at the start (registered) or
+`closed`: none at all. A door may shut (a clear, a replace that leaves the mode out). Here a replace that names a mode
+is a patch. -/
+theorem no_word_no_door {g : DCfg} (hp : g.putDflt = false) {c : ℕ} :
+    ∀ (es : List DEv) (s s' : DSt) (mo : Option SignupMode), modeOf s c = some mo → (∀ m, .patch c (some m) ∉ es) →
+      es.foldlM (dstep g) s = some s' → ∃ mo', modeOf s' c = some mo' ∧ ∀ d ∈ doors mo', d ∈ doors mo := by
+  intro es
+  induction es with
+  | nil => intro s s' mo hc _ h; cases h; exact ⟨mo, hc, fun _ h => h⟩
+  | cons e es ih =>
+    intro s s' mo hc hn h
+    simp only [List.foldlM_cons, Option.bind_eq_bind, Option.bind_eq_some_iff] at h
+    obtain ⟨t, ht, h⟩ := h
+    have hn' : ∀ m, .patch c (some m) ∉ es := fun m hm => hn m (List.mem_cons_of_mem _ hm)
+    -- one step
+    have one : ∃ m1, modeOf t c = some m1 ∧ ∀ d ∈ doors m1, d ∈ doors mo := by
+      cases e with
+      | create c' m =>
+        simp only [dstep] at ht; split_ifs at ht; cases ht
+        exact ⟨mo, by simp [modeOf_add, hc], fun _ h => h⟩
+      | register c' m =>
+        simp only [dstep] at ht; split_ifs at ht <;> cases ht <;>
+          exact ⟨mo, by simp [modeOf_add, hc], fun _ h => h⟩
+      | patch c' m =>
+        simp only [dstep] at ht; split_ifs at ht; cases ht
+        by_cases h' : c = c'
+        · subst h'
+          cases m with
+          | none => exact ⟨none, by simp [modeOf_set, hc], fun d h => by simp [doors] at h⟩
+          | some m => exact absurd (List.mem_cons_self ..) (hn m)
+        · exact ⟨mo, by simp [modeOf_set, hc, h'], fun _ h => h⟩
+      | replace c' r =>
+        cases hmo : modeOf s c' with
+        | none => simp [dstep, hmo] at ht
+        | some m =>
+          simp only [dstep, hmo] at ht; split_ifs at ht with hw; cases ht
+          by_cases h' : c = c'
+          · subst h'
+            rw [hc] at hmo; cases hmo
+            exact ⟨r, by simp [modeOf_set, hc], by simpa [hp] using hw⟩
+          · exact ⟨mo, by simp [modeOf_set, hc, h'], fun _ h => h⟩
+      | make u c' d =>
+        simp only [dstep] at ht; split at ht
+        · split_ifs at ht; cases ht; exact ⟨mo, hc, fun _ h => h⟩
+        · cases ht
+    obtain ⟨m1, h1, h2⟩ := one
+    obtain ⟨m2, h3, h4⟩ := ih t s' m1 h1 hn' h
+    exact ⟨m2, h3, fun d hd => h2 d (h4 d hd)⟩
+
+/-- Rule: "the last word holds": after a patch of client `c` to `m` (`none` clears it), over any run with no patch that
+gives `c` a mode, `c` admits no door that `m` does not. Cleared or `closed`: none at all. -/
+theorem last_word {g : DCfg} (hp : g.putDflt = false) {c : ℕ} {m : Option SignupMode} {s t s' : DSt} {es : List DEv}
+    (h : dstep g s (.patch c m) = some t) (hn : ∀ m, .patch c (some m) ∉ es) (hr : es.foldlM (dstep g) t = some s') :
+    ∃ mo', modeOf s' c = some mo' ∧ ∀ d ∈ doors mo', d ∈ doors m := by
+  refine no_word_no_door hp es t s' m ?_ hn hr
+  simp only [dstep] at h; split_ifs at h with hc; cases h
+  obtain ⟨x, hx⟩ := Option.isSome_iff_exists.1 hc
+  simp [modeOf_set, hx]
+
+/-- Witness (`doors_of_mode`, `account_through_admitted_door`, `default_is_by_invitation`, `no_word_no_door`,
+`last_word`): "client 1 in `invitation` refuses a sign-up and admits an accept; client 2 `closed` refuses both; client
+3 `open` admits both; a create with no mode stores `invitation`; a registration asking `open` stores none and admits
+nothing until an admin's patch; client 1 cleared admits nothing, a replace that leaves the mode out keeps it so, and an
+admin's patch opens it again; such a replace cannot open client 2, and it shuts both doors of client 3". -/
 theorem doors_witness :
     let s : DSt := ⟨[(1, some .invitation), (2, some .closed), (3, some .«open»), (4, none)], []⟩
     dstep {} s (.make ['u'] 1 .signup) = none ∧ (dstep {} s (.make ['u'] 1 .accept)).isSome ∧
     dstep {} s (.make ['u'] 2 .signup) = none ∧ dstep {} s (.make ['u'] 2 .accept) = none ∧
     (dstep {} s (.make ['u'] 3 .signup)).isSome ∧ (dstep {} s (.make ['u'] 3 .accept)).isSome ∧
-    dstep {} s (.create 5 none) = none ∧
+    dstep {} ⟨[], []⟩ (.create 5 none) = some ⟨[(5, some .invitation)], []⟩ ∧
     dstep {} ⟨[], []⟩ (.register 4 (some .«open»)) = some ⟨[(4, none)], []⟩ ∧
     dstep {} s (.make ['u'] 4 .signup) = none ∧ dstep {} s (.make ['u'] 4 .accept) = none ∧
-    (dstep {} s (.patch 4 .«open»)).bind (fun s' => dstep {} s' (.make ['u'] 4 .signup)) ≠ none := by
+    (dstep {} s (.patch 4 (some .«open»))).bind (fun s' => dstep {} s' (.make ['u'] 4 .signup)) ≠ none ∧
+    [.patch 1 none, .make ['u'] 1 .accept].foldlM (dstep {}) s = none ∧
+    ([.patch 1 none, .replace 1 none].foldlM (dstep {}) s).isSome ∧
+    [.patch 1 none, .replace 1 none, .make ['u'] 1 .accept].foldlM (dstep {}) s = none ∧
+    dstep {} s (.replace 2 (some .invitation)) = none ∧
+    ([.patch 1 none, .patch 1 (some .invitation), .make ['u'] 1 .accept].foldlM (dstep {}) s).isSome ∧
+    (dstep {} s (.replace 3 none)).isSome ∧
+    [.replace 3 none, .make ['u'] 3 .signup].foldlM (dstep {}) s = none ∧
+    [.replace 3 none, .make ['u'] 3 .accept].foldlM (dstep {}) s = none := by
   decide
 
 /-- Control (D4): "with a deploy-wide switch, a sign-up is made through a client the admin set `closed`". -/
@@ -1683,30 +1896,46 @@ theorem global_switch_bypasses :
     .step (tr := []) _ .nil (by decide)
   exact ⟨.step _ h1 (by decide), by decide⟩
 
-/-- Control (D2): "if a registration stores the mode its body asks, an account is made through a client whose mode no
-admin wrote". -/
+/-- Control (D2): "if a registration is stored as a create is, a sign-up is made through a client that asked `open` for
+itself, and an accept through one that said nothing and took the default; nobody opened either door". -/
 theorem picked_mode_breaks :
-    DReach { regPicks := true } [(⟨[], []⟩, .register 1 (some .«open»)),
+    (DReach { regPicks := true } [(⟨[], []⟩, .register 1 (some .«open»)),
       (⟨[(1, some .«open»)], []⟩, .make ['u'] 1 .signup)] ⟨[(1, some .«open»)], [(['u'], 1, .signup)]⟩ ∧
-    ∀ m, ¬ AdminSet [(⟨[], []⟩, .register 1 (some .«open»)), (⟨[(1, some .«open»)], []⟩, .make ['u'] 1 .signup)] 1 m := by
+    ¬ Opened [(⟨[], []⟩, .register 1 (some .«open»)), (⟨[(1, some .«open»)], []⟩, .make ['u'] 1 .signup)] 1 .signup) ∧
+    DReach { regPicks := true } [(⟨[], []⟩, .register 1 none),
+      (⟨[(1, some .invitation)], []⟩, .make ['u'] 1 .accept)] ⟨[(1, some .invitation)], [(['u'], 1, .accept)]⟩ ∧
+    ¬ Opened [(⟨[], []⟩, .register 1 none), (⟨[(1, some .invitation)], []⟩, .make ['u'] 1 .accept)] 1 .accept := by
   have h1 : DReach { regPicks := true } [(⟨[], []⟩, .register 1 (some .«open»))] ⟨[(1, some .«open»)], []⟩ :=
     .step (tr := []) _ .nil (by decide)
-  refine ⟨.step _ h1 (by decide), fun m ⟨x, hx, he⟩ => ?_⟩
-  simp only [List.mem_cons, List.not_mem_nil, or_false] at hx
-  rcases hx with rfl | rfl <;> rcases he with he | he <;> cases he
+  have h2 : DReach { regPicks := true } [(⟨[], []⟩, .register 1 none)] ⟨[(1, some .invitation)], []⟩ :=
+    .step (tr := []) _ .nil (by decide)
+  exact ⟨⟨.step _ h1 (by decide), by simp [Opened, Opens]⟩, .step _ h2 (by decide), by simp [Opened, Opens]⟩
 
-/-- Control: "if a create with no mode stores a default (here `closed`), a client holds a mode no
-admin wrote" (with an `open` default a door would open on it). -/
-theorem default_mode_breaks :
-    DReach { dflt := some .closed } [(⟨[], []⟩, .create 1 none)] ⟨[(1, some .closed)], []⟩ ∧
-    ∀ m, ¬ AdminSet [(⟨[], []⟩, .create 1 none)] 1 m := by
-  refine ⟨.step (tr := []) _ .nil (by decide), fun m ⟨x, hx, he⟩ => ?_⟩
-  simp only [List.mem_cons, List.not_mem_nil, or_false] at hx
-  subst hx; rcases he with he | he <;> cases he
+/-- Control (D1): "with a default of `open`, an admin's create that says nothing of the mode lets a stranger make an
+account for themselves, and nobody opened that door". -/
+theorem open_default_breaks :
+    DReach { dflt := .«open» } [(⟨[], []⟩, .create 1 none), (⟨[(1, some .«open»)], []⟩, .make ['u'] 1 .signup)]
+      ⟨[(1, some .«open»)], [(['u'], 1, .signup)]⟩ ∧
+    ¬ Opened [(⟨[], []⟩, .create 1 none), (⟨[(1, some .«open»)], []⟩, .make ['u'] 1 .signup)] 1 .signup := by
+  have h1 : DReach { dflt := .«open» } [(⟨[], []⟩, .create 1 none)] ⟨[(1, some .«open»)], []⟩ :=
+    .step (tr := []) _ .nil (by decide)
+  exact ⟨.step _ h1 (by decide), by simp [Opened, Opens]⟩
+
+/-- Control (D5; `no_word_no_door`, `last_word`): "if a replace that leaves the mode out takes the default as a create
+does, a client an admin made `closed` admits an accept after a write that never spoke of the mode, and so does one
+whose mode was cleared". The first run breaks `account_through_admitted_door` too (nobody opened the accept); in the
+second the create opened it, and the clear is the last word. -/
+theorem replace_default_breaks :
+    ([.create 1 (some .closed), .replace 1 (some .invitation), .make ['u'] 1 .accept].foldlM
+      (dstep { putDflt := true }) ⟨[], []⟩) = some ⟨[(1, some .invitation)], [(['u'], 1, .accept)]⟩ ∧
+    ([.create 1 none, .patch 1 none, .replace 1 (some .invitation), .make ['u'] 1 .accept].foldlM
+      (dstep { putDflt := true }) ⟨[], []⟩) = some ⟨[(1, some .invitation)], [(['u'], 1, .accept)]⟩ ∧
+    [.create 1 (some .closed), .replace 1 (some .invitation)].foldlM (dstep {}) ⟨[], []⟩ = none := by
+  decide
 
 /-! ### The verify of a sign-up: the door read again -/
 
-/-- A user row as the verify reads it: its id, the client its sign-up came through (`users.signup_client`; `none`:
+/-- A user row as the verify reads it: its id, the client its sign-up came through (`users.signup_client_id`; `none`:
 none recorded), whether a sign-up through a client made it (`viaClient`: a fact of the model, not a column;
 `self_has_door` makes it the column being set), whether its address is verified. -/
 structure VUser where
@@ -1889,7 +2118,7 @@ theorem door_verify_witness :
     let s1 := vstep s0 (.door (.make ['u'] 1 .signup))
     DoorInv s0 ∧ (s1.map (·.users.getLast?)) = some (some ⟨['u'], some 1, true, false⟩) ∧
       (s1.bind (vstep · (.verify ['u']))).isSome ∧
-      ((s1.bind (vstep · (.door (.patch 1 .closed)))).bind (vstep · (.verify ['u']))) = none ∧
+      ((s1.bind (vstep · (.door (.patch 1 (some .closed))))).bind (vstep · (.verify ['u']))) = none ∧
       (vstep s0 (.verify ['b'])).isSome ∧ ((vstep s0 (.create ['c'])).bind (vstep · (.verify ['c']))).isSome := by
   decide
 
