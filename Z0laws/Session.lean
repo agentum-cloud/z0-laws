@@ -17,9 +17,9 @@ table read at its active version is one instance, a version activated at `t` is 
 An event is one SERIALIZABLE transaction at the database instant `now` (as in `Mfa`); a refusal rolls it back, but a
 reset's own write (below).
 
-The paths that issue a login (`sstep`): an `Mfa` event that would issue a family (a first factor of a user with no confirmed
-factor, a won second step: `Mfa.step`) commits only if the table allows the family's principal, age 0; refused, a
-first factor `pwd` of a user with no confirmed factor whose principal with amr `pwd otp mfa` the table allows gets the
+The paths that issue a login (`sstep`): an `Mfa` event that would issue a family (a first factor of a user with no factor
+on, a won second step: `Mfa.step`) commits only if the table allows the family's principal, age 0; refused, a
+first factor `pwd` of a user with no factor on whose principal with amr `pwd otp mfa` the table allows gets the
 enrolment challenge (a pending row of kind `enrol`, which the second step never matches), or 503 without a KEK,
 or `password_login_required` on the email path; a reset (`Mfa`'s: an email login) commits its new password and ends
 every pending row of the user, both kinds, whatever the table answers (the reset is one step, issuing
@@ -28,7 +28,7 @@ the session the next; the person logs in again and meets the requirement), and a
 age (`auth_time` copied, never reset) and, refused, revokes the family; `/authorize` reusing a browser family reads
 `acr_values` (without `openid`, values z0 does not know alone: `unmet_authentication_requirements`; under `openid`
 they are ignored; the multi-factor value, on a password family without `mfa`, young
-enough, not `prompt=none`: the second step for a user with a confirmed factor and a KEK; else, WITHOUT `openid`,
+enough, not `prompt=none`: the second step for a user with a factor on and a KEK; else, WITHOUT `openid`,
 `unmet_authentication_requirements` (RFC 9470 §5), and UNDER `openid` the request goes on as one without `acr_values`
 (OpenID Core 3.1.2.1, 5.5.1.1)) and `max_age` (and, under `openid`, `prompt=none`: `login_required`
 where the login page would be), then asks; `client_credentials` asks with amr the empty set; the enrolment challenge opens only enrol and confirm, and a
@@ -59,7 +59,7 @@ Laws.
   request without `acr_values` would (the token's `acr` flag aside): the code carries the family's amr, so the `acr`
   reached (`acrOf`: none for one factor).
 - `second_step_only_with_factor`: the second-step page only for the multi-factor value on a password family without
-  `mfa` of a user with a confirmed factor and a KEK, never for `prompt=none` under `openid`.
+  `mfa` of a user with a factor on and a KEK, never for `prompt=none` under `openid`.
 Non-vacuity: `enrol_story`, `paths_story`, `pw_change_story`, `p_story` (P2, P3). Controls:
 `refresh_unasked_breaks`, `token_then_enrol_breaks`, `ignore_acr_loops`, `refresh_resets_age_breaks`,
 `reset_rolled_back_breaks` (the run `resetRun`), `strict_oid_errors` (today's rule under `openid`: P1 and P2 fail).
@@ -281,7 +281,7 @@ def sstep (g : SCfg) (tbl : Tbl) (s : SS) : Nat × SEv → SS × Resp
             pwd := s.pwd ++ pwOf now e }, .token)
       | none => (rb g s now e, .undetermined)
       | some false =>
-        if f.via.isNone ∧ confirmed s.m f.user = false ∧ tbl now { famSP g f 0 with amr := some mfaAmr } = some true then
+        if f.via.isNone ∧ on s.m f.user = false ∧ tbl now { famSP g f 0 with amr := some mfaAmr } = some true then
           if Amr.email ∈ f.amr then (rb g s now e, .pwdRequired)
           else if g.kek = false then (rb g s now e, .unavailable)
           else match pidOf e with
@@ -319,7 +319,7 @@ def sstep (g : SCfg) (tbl : Tbl) (s : SS) : Nat × SEv → SS × Resp
         let strict := !oid || g.strictOid
         if strict && !acr.isEmpty && decide (multi ∉ acr) && !g.ignoreAcr then (s, .unmet)
         else if weak && !stale && !pn && decide (Amr.pwd ∈ x.fam.amr) then
-          if g.kek && confirmed s.m x.fam.user then (s, .secondStep)
+          if g.kek && on s.m x.fam.user then (s, .secondStep)
           else if strict then (s, .unmet)
           else authTok g tbl s now i x (decide (multi ∈ acr)) oid
         else if stale || (weak && strict) then (s, reask pn)
@@ -337,7 +337,7 @@ def sstep (g : SCfg) (tbl : Tbl) (s : SS) : Nat × SEv → SS × Resp
   | (now, .enrolConfirm cid c st) =>
     match enrolOf g s now cid with
     | some q =>
-      if confirmed (Mfa.step g.k s.m (now, .confirm (enrolPr q.user) c st)) q.user = true ∧ confirmed s.m q.user = false then
+      if confirmed (Mfa.step g.k s.m (now, .confirm (enrolPr q.user) c st)) q.user = true ∧ on s.m q.user = false then
         match tbl now (famSP g (enrolFam q.user cid) 0) with
         | some true =>
           ({ s with
@@ -381,7 +381,7 @@ structure SInv (g : SCfg) (tbl : Tbl) (s : SS) : Prop where
   enr : ∀ c ∈ s.enr, c ∈ s.m.pend.map (·.id)
 
 theorem start_fams (k : Cfg) (st : St) (now u : Nat) (f : First) (pid : Nat) :
-    (start k st now u f pid).fams = st.fams ∨ (start k st now u f pid).fams = st.fams ++ [⟨u, [f.amr], none, confirmed st u⟩] := by
+    (start k st now u f pid).fams = st.fams ∨ (start k st now u f pid).fams = st.fams ++ [⟨u, [f.amr], none, on st u⟩] := by
   unfold start; split
   · split <;> exact Or.inl rfl
   · exact Or.inr rfl
@@ -417,7 +417,12 @@ theorem mfa_fams {k : Cfg} (hd : Design k) (m : St) (now : Nat) (e : Ev) :
   | enrol p sec => simp only [Mfa.step]; split <;> exact Or.inl rfl
   | confirm p c s => simp only [Mfa.step]; split <;> (try split) <;> exact Or.inl rfl
   | regen p hs => simp only [Mfa.step]; split <;> exact Or.inl rfl
-  | remove p a => simp only [Mfa.step]; split <;> (try split) <;> exact Or.inl rfl
+  | remove p a =>
+    simp only [Mfa.step]
+    split
+    · cases a <;> exact Or.inl rfl
+    · split <;> exact Or.inl rfl
+  | passkey u b => exact Or.inl rfl
 
 theorem mfa_grow {k : Cfg} (hd : Design k) (m : St) (now : Nat) (e : Ev) :
     ∀ f ∈ m.fams, f ∈ (Mfa.step k m (now, e)).fams := fun f hf => by
@@ -482,7 +487,12 @@ theorem mfa_ids {k : Cfg} (hd : Design k) (m : St) (now : Nat) (e : Ev) :
   | enrol p sec => simp only [Mfa.step]; split <;> exact hc
   | confirm p c' s => rw [(confirm_frame k m now p c' s).1]; exact hc
   | regen p hh => simp only [Mfa.step]; split <;> exact hc
-  | remove p a => simp only [Mfa.step]; split <;> (try split) <;> exact hc
+  | remove p a =>
+    simp only [Mfa.step]
+    split
+    · cases a <;> exact hc
+    · split <;> exact hc
+  | passkey u b => exact hc
 
 /-- The family rows of `a` stay in `b` at their index, with their family and `auth_time`. -/
 def Keep (a b : List SFam) : Prop :=
@@ -887,8 +897,10 @@ theorem undetermined_issues_nothing (g : SCfg) (tbl : Tbl) (s : SS) (e : Nat × 
         · split at h <;> (repeat' split at h) <;> simp at h
   all_goals simp only [sstep, authTok, reask] at h ⊢ <;> (repeat' split at h) <;> (repeat' split) <;> simp_all
 
-/-- Rule: "`table_only_adds` (`enrolled_needs_second` holds under every table)". Under every table, from
-a clean store, every family issued while its user's factor was confirmed carries `otp` and came through a pending row
+/-- The families are those of a password, a mail and a CODE, as in `Mfa`: a second step answered by a passkey, whose methods
+hold `hwk` and no `otp`, is `Passkey`'s.
+Rule: "`table_only_adds` (`enrolled_needs_second` holds under every table)". Under every table, from
+a clean store, every family issued while a factor of its user was on carries `otp` and came through a pending row
 of that user, consumed; and every family's amr is honest (`Mfa.amr_honest`). -/
 theorem table_only_adds {g : SCfg} (hd : SDesign g) (tbl : Tbl) {s0 : SS} (h0 : Clean s0) (es : List (Nat × SEv)) :
     (∀ f ∈ (srun g tbl s0 es).m.fams, f.gated = true →
@@ -974,7 +986,7 @@ without `openid`): "a code for a request naming the multi-factor `acr` WITHOUT `
 (2) Under `openid` no `/authorize` answers `unmet_authentication_requirements`.
 (3) Without `openid`, `acr_values` holding only values z0 does not know: `unmet_authentication_requirements` (they
 can never be met; RFC 9470 §5), nothing changed.
-(4) Without `openid`, a password family without `mfa` of a user who cannot take the second step (no confirmed factor,
+(4) Without `openid`, a password family without `mfa` of a user who cannot take the second step (no factor on,
 or no KEK), young enough for `max_age`, asked the multi-factor value, not `prompt=none` under an asked `openid` (that
 one is `login_required`): `unmet_authentication_requirements`, nothing changed. -/
 theorem authorize_honours_acr {g : SCfg} (hd : SDesign g) (tbl : Tbl) {s0 : SS} (h0 : Clean s0)
@@ -987,7 +999,7 @@ theorem authorize_honours_acr {g : SCfg} (hd : SDesign g) (tbl : Tbl) {s0 : SS} 
       sstep g tbl s (now, .authorize i acr ma ask false pnone) = (s, .unmet)) ∧
     ∀ (s : SS) (now i : Nat) (x : SFam) (acr : List Nat) (ma : Option Nat) (ask pnone : Bool), s.fams[i]? = some x →
       x.revoked = false → multi ∈ acr → Amr.mfa ∉ x.fam.amr → Amr.pwd ∈ x.fam.amr →
-      ma.all (fun n => decide (now - x.auth ≤ n)) = true → (g.kek && confirmed s.m x.fam.user) = false →
+      ma.all (fun n => decide (now - x.auth ≤ n)) = true → (g.kek && on s.m x.fam.user) = false →
       (ask && pnone) = false → sstep g tbl s (now, .authorize i acr ma ask false pnone) = (s, .unmet) := by
   refine ⟨fun t ht => ((sinv_run hd (sinv_clean g tbl h0) es).toks t ht).acr, fun s now i acr ma ask pnone => ?_,
     fun s now i x acr ma ask pnone hx hr hne hm => ?_, fun s now i x acr ma ask pnone hx hr ha hm hp hma hk hpn => ?_⟩
@@ -1006,7 +1018,7 @@ theorem authorize_honours_acr {g : SCfg} (hd : SDesign g) (tbl : Tbl) {s0 : SS} 
       | none => rfl
       | some n => simp only [Option.all_some, decide_eq_true_eq] at hma; simp; omega
     have hc : ask = false ∨ pnone = false := by cases ask <;> simp_all
-    have hk' : ¬(g.kek = true ∧ confirmed s.m x.fam.user = true) := fun ⟨h2, h3⟩ => by simp_all
+    have hk' : ¬(g.kek = true ∧ on s.m x.fam.user = true) := fun ⟨h2, h3⟩ => by simp_all
     simp only [sstep, hx, hr, hst]
     simp_all
 
@@ -1030,13 +1042,13 @@ theorem acr_voluntary_under_openid {g : SCfg} (hd : SDesign g) (tbl : Tbl) (s : 
 /-- Rule (OpenID Core 5.5.1.1: the server "MAY ask the End-User to re-authenticate"; RFC 9470 §5): the
 second-step page answers only a request naming the multi-factor value, not `prompt=none` under an asked `openid` (the
 Go reads `prompt` only then; `(ask && pnone) = false`), for a password
-family without `mfa` of a user who has a confirmed factor, with a KEK. A user with no factor never gets it (no endless
+family without `mfa` of a user who has a factor on, with a KEK. A user with no factor never gets it (no endless
 second step). -/
 theorem second_step_only_with_factor {g : SCfg} (tbl : Tbl) (s : SS) (now i : Nat) (acr : List Nat)
     (ma : Option Nat) (ask oid pnone : Bool)
     (h : (sstep g tbl s (now, .authorize i acr ma ask oid pnone)).2 = .secondStep) :
     ∃ x, s.fams[i]? = some x ∧ multi ∈ acr ∧ Amr.mfa ∉ x.fam.amr ∧ Amr.pwd ∈ x.fam.amr ∧ (ask && pnone) = false ∧
-      g.kek = true ∧ confirmed s.m x.fam.user = true := by
+      g.kek = true ∧ on s.m x.fam.user = true := by
   simp only [sstep, reask, authTok] at h
   split at h
   · split at h <;> simp at h
@@ -1127,7 +1139,7 @@ def gD : SCfg := { k := dk otpC, kind := fun _ => .person }
 
 theorem gD_design : SDesign gD := ⟨design_dk otpC, rfl, rfl, rfl, rfl, rfl, rfl⟩
 
-def m0 : St := ⟨fun _ => none, fun _ => 0, fun _ _ => none, fun _ => 0, [], [], []⟩
+def m0 : St := ⟨fun _ => none, fun _ => 0, fun _ _ => none, fun _ => 0, [], [], [], fun _ => false⟩
 
 def s0 : SS := ⟨m0, [], [], [], []⟩
 

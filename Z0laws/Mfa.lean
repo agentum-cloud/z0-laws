@@ -20,7 +20,8 @@ once"):
   carries `otp` and came through a consumed pending step; `mfa ∈ amr ↔ pwd ∈ amr ∧ otp ∈ amr`.
 - `enrol_pending_until_proven`: an unconfirmed factor gates nothing and accepts nothing; it is confirmed only by a code of
   its own secret.
-- `factor_by_own_login`: enrol, confirm, regenerate and remove come only from a person's own login access token.
+- `factor_by_own_login`: enrol, confirm, regenerate and remove come only from a person's own login access token (the end
+  of the last passkey, which takes the codes along, is the one other way anything enrolled changes).
 - `reset_keeps_factor`: reset leaves the factor and the codes unchanged.
 - `totp_throttled`: judged second-step attempts per account per window ≤ L across all challenges.
 
@@ -43,9 +44,11 @@ been issued for the first OTP". ASVS V6.5.1: TOTPs and lookup secrets are only s
 Model. Per user: at most one factor (`fac u`: its sealed secret, `last_step`, `confirmed_at IS NOT NULL`; the partial
 unique index makes it a function of the user) and the ghost `gen u`, the number of enrolments: the factor is named by
 `(u, gen u)`. The recovery rows `used u h` (none: no row; `some b`: `used_at IS NOT NULL`) with the ghost `cgen u`, the
-number of sets. The pending second steps `pend` (rows of `identity.token` kind `mfa`: id, user, first factor, wrong
+number of sets. `pk u`: a passkey of the user is on; the event `passkey` turns it on and off, and who may is
+`Passkey.cred_write_check`'s. A second step answered BY a passkey is `Passkey`'s (`asserts_own_user`): the families of this
+file are those of a code. The pending second steps `pend` (rows of `identity.token` kind `mfa`: id, user, first factor, wrong
 codes, expiry, `used_at`, revoked), the login families issued `fams` (user, `amr`, the pending step consumed, and the
-ghost `gated`: the user's factor was confirmed when it was issued), and the ghost log of accepted proofs (a TOTP step of
+ghost `gated`: a factor of the user was on when it was issued), and the ghost log of accepted proofs (a TOTP step of
 a factor, a code of a set). An event is one SERIALIZABLE transaction at the database instant `now` (`now()`: the step
 is `now / 30`, never a time from the request). SERIALIZABLE makes the committed transactions a serial order and an
 aborted one writes nothing: `run` of the committed events covers every interleaving (`Sched`, `committed`). Every
@@ -54,6 +57,13 @@ weakening is a field of `Cfg` that changes the real `step`; the design is `dk o`
 Laws (each name below is a theorem; controls are the real step with one guard cut, the design beside it):
 * totp_once: `totp_steps_increase`, `totp_step_once`, `le_last_refused`, `same_step_one_wins`. Controls
   `le_guard_accepts_twice`, `ne_guard_replays`, `stale_read_both_win`.
+* the set of factors: the codes are of the person and not of the authenticator. `codes_of_the_set`: a code is judged
+  while any factor is on; `set_widens`: whoever was let in while the codes were the authenticator's is let in now. The
+  gate of a first factor (`enrolled_needs_second`), `unconfirmed_gates_nothing`, the new set and the remove read the set
+  too: a remove leaves the codes to a passkey that stays, the one it was answered with spent. Witness `passkey_only_witness`,
+  with the authenticator's own codes as its control. Who draws the codes, who holds them and when they end:
+  `ResetFactors`.
+* `remove_needs_authenticator`: with no authenticator on, a remove changes nothing, spends no code and counts none.
 * totp_window: `totp_in_window_step` (the event that appends `(u, totp g s)` to the log presented `s` in the window of
   ITS instant), lifted to runs by `appended_by` as `totp_in_window`. Controls `window_cut_accepts_out_of_window` (the
   auditor's run), `no_window_accepts_old_code` (with the design refusing step T+1).
@@ -89,19 +99,23 @@ What the Go must satisfy (each a hypothesis or a statement of the model, and a t
   last_step = $s WHERE user_id = $u AND confirmed_at IS NULL AND last_step < $s RETURNING` (`step`, `.confirm`): a
   confirm that only sets `confirmed_at` leaves the enrolment code replayable as a second step in the same 30 s;
 - [ ] the recovery judge is ONE `UPDATE identity.recovery SET used_at = now() WHERE user_id = $u AND digest = $d AND
-  used_at IS NULL RETURNING`, in that same transaction (`split_mark_accepts_twice`); a new set DELETEs every older row;
+  used_at IS NULL AND identity.factor_on($u) RETURNING`, in that same transaction (`split_mark_accepts_twice`,
+  `codes_of_the_set`); a new set DELETEs every older row;
 - [ ] the pending row is consumed by `UPDATE identity.token SET used_at = now() WHERE id_digest = $c AND kind = 'mfa' AND
   used_at IS NULL AND revoked_at IS NULL AND expires_at > now() AND attempts < 5 RETURNING user_id, amr`; a wrong code
   COMMITS `attempts = attempts + 1` by an UPDATE with the same live WHERE (`used_at IS NULL AND revoked_at IS NULL AND
   expires_at > now() AND attempts < 5`: the model counts only on a live row, `pending_wrong_le_cap`;
   `uncounted_wrong_guesses_forever`); a consume that returns 0 rows after the mfa or recovery UPDATE rolls the whole
   transaction back; its id is the primary key (`start`);
-- [ ] a first factor of a user with a confirmed factor inserts a pending row and issues nothing, on EVERY path (`/login`,
+- [ ] a first factor of a user with a factor on (`identity.factor_on`: the authenticator or a passkey) inserts a
+  pending row and issues nothing, on EVERY path (`/login`,
   email verify, reset, the login page): `reset_bypass_issues_gated`; an unconfirmed factor gates nothing;
 - [ ] `amr`: `["pwd"]`, `["email"]`, `["pwd","otp","mfa"]`, `["email","otp"]` (`amrOf`);
 - [ ] enrol, confirm, regenerate and remove act on the caller's own user and need a person's login access token (no key,
-  no client token: `ownLogin`); enrol, regenerate and remove need `reauth`; regenerate needs `mfa` in the login's `amr`;
-  remove judges a code as the second step does; confirm compares with the factor's OWN secret, in the window;
+  no client token: `ownLogin`); enrol, regenerate and remove need `reauth`; regenerate needs a factor on and
+  `mfa` in the login's `amr`; remove asks for an authenticator that is on BEFORE it judges a code
+  (`remove_needs_authenticator`), judges a code as the second step does, spends it, and leaves the other
+  codes while a passkey is on; confirm compares with the factor's OWN secret, in the window;
 - [ ] a reset revokes the user's pending rows and keeps `identity.mfa` and `identity.recovery`;
 - [ ] every second-step attempt passes the throttle keyed by the ACCOUNT before the code is judged (Throttle.lean's
   hypotheses: the insert committed before the count, one clock);
@@ -127,8 +141,8 @@ Not modelled: the password change (it writes no MFA row: a test); refresh and ke
 a refresh copies it, a key has none; Tokens.lean and T10); the revocation of families by a reset (Tokens.lean); the
 10-minute enrolment age; `z0identity mfa reset`; the HMAC, the sealing, the digests (`otp` is any function, a set's
 digests are values); randomness (a pending id taken is refused by the primary key, never re-used); the throttle inside
-`step` (a separate law); the first recovery set that confirm answers (the model's sets come from `regen` only; no
-older set exists then, as remove and the CLI reset delete the codes, so the laws are unaffected); the
+`step` (a separate law); the set the first factor brings (the model's sets come from `regen` only;
+`ResetFactors.first_brings`); the
 "Instances" (`Kinds.person_token_origin` with the kind `mfa`, the `$request.amr` and `$request.auth_age` sources folded as
 `$request.scopes` in Sources.lean): skipped, each is a separate module's instance, not a law of this model; expiry "forever" (`now()` is the transaction start, so commit order and `now` order can differ:
 the one-step `pending_refused` is the content).
@@ -214,6 +228,8 @@ structure St where
   pend : List Pend
   fams : List Fam
   log : List (User × Proof)
+  /-- A live passkey of the user is on. -/
+  pk : User → Bool
 
 inductive Ev
   /-- a first factor passed; `pid` the id a pending row gets -/
@@ -225,6 +241,8 @@ inductive Ev
   | confirm (p : Pr) (c : Code) (s : Nat)
   | regen (p : Pr) (hs : List Hash)
   | remove (p : Pr) (a : Ans)
+  /-- The user's first passkey came on (`true`), or the last one went, by whichever way (`false`). -/
+  | passkey (u : User) (b : Bool)
   deriving DecidableEq, Repr
 
 inductive Guard | lt | le | ne
@@ -260,6 +278,8 @@ structure Cfg where
   removeCounts : Bool := true
   /-- A right TOTP code sets `failures = 0` (the earlier judge; a control). -/
   totpResets : Bool := false
+  /-- A recovery code is judged only while the AUTHENTICATOR is on (the form before the codes were the set's; a control). -/
+  codesOfTotp : Bool := false
 
 /-- The design. -/
 def dk (o : Nat → Nat → Code) : Cfg := { otp := o }
@@ -288,6 +308,9 @@ def confirmed (st : St) (u : User) : Bool :=
   | some f => f.confirmed
   | none => false
 
+/-- A second factor of the user is on: the authenticator or a passkey (`identity.factor_on`). -/
+def on (st : St) (u : User) : Bool := confirmed st u || st.pk u
+
 /-- The judge of a second factor: the code checked in the window, and the WHERE of the one UPDATE. -/
 def judge (k : Cfg) (st : St) (u : User) (now : Nat) : Ans → Bool
   | .totp c s =>
@@ -295,7 +318,7 @@ def judge (k : Cfg) (st : St) (u : User) (now : Nat) : Ans → Bool
     | some f => k.opens f.sec && unlocked k f now && (!k.confirmedCheck || f.confirmed) && (!k.window || inWindow now s) &&
         decide (k.otp f.sec s = c) && k.guard.ok f.last s
     | none => false
-  | .recovery h =>
+  | .recovery h => (if k.codesOfTotp then confirmed st u else on st u) &&
     match st.used u h with
     | some false => true
     | some true => !k.usedCheck
@@ -341,20 +364,20 @@ def setPend (ps : List Pend) (i : Nat) (f : Pend → Pend) : List Pend := ps.map
 
 def ownLogin (k : Cfg) (p : Pr) : Bool := !k.credCheck || (decide (p.kind = .person) && decide (p.cred = .login))
 
-/-- A first factor passed: with a confirmed factor, a pending row (refused if its id is taken: the primary key);
+/-- A first factor passed: with a factor on, a pending row (refused if its id is taken: the primary key);
 otherwise a login family. -/
 def start (k : Cfg) (st : St) (now : Nat) (u : User) (f : First) (pid : Nat) : St :=
-  if confirmed st u then
+  if on st u then
     if st.pend.any (fun q => decide (q.id = pid)) then st
     else { st with pend := st.pend ++ [⟨pid, u, f, 0, now + k.ttl, false, false⟩] }
-  else { st with fams := st.fams ++ [⟨u, [f.amr], none, confirmed st u⟩] }
+  else { st with fams := st.fams ++ [⟨u, [f.amr], none, on st u⟩] }
 
 /-- A second step that won: the UPDATE, the pending row consumed, the proof logged, the family issued; one commit. -/
 def win (k : Cfg) (st : St) (p : Pend) (a : Ans) : St :=
   { use k st p.user a with
     pend := setPend st.pend p.id fun q => { q with used := true }
     log := st.log ++ [(p.user, proofOf st p.user a)]
-    fams := st.fams ++ [⟨p.user, amrOf k p.first, some p.id, confirmed st p.user⟩] }
+    fams := st.fams ++ [⟨p.user, amrOf k p.first, some p.id, on st p.user⟩] }
 
 def step (k : Cfg) (st : St) : Nat × Ev → St
   | (now, .login u f pid) => start k st now u f pid
@@ -362,7 +385,7 @@ def step (k : Cfg) (st : St) : Nat × Ev → St
     let st' : St := { st with
       pend := st.pend.map fun q => if q.user = u then { q with dead := true } else q
       fac := if k.resetClears then Function.update st.fac u none else st.fac }
-    if k.resetBypass then { st' with fams := st'.fams ++ [⟨u, [.email], none, confirmed st' u⟩] }
+    if k.resetBypass then { st' with fams := st'.fams ++ [⟨u, [.email], none, on st' u⟩] }
     else start k st' now u .email pid
   | (now, .second pid a) =>
     match st.pend.find? (fun q => decide (q.id = pid)) with
@@ -389,16 +412,23 @@ def step (k : Cfg) (st : St) : Nat × Ev → St
       else st
     | none => st
   | (_, .regen p hs) =>
-    if ownLogin k p && p.fresh && p.amr.contains .mfa then
+    if ownLogin k p && p.fresh && p.amr.contains .mfa && on st p.user then
       { st with cgen := Function.update st.cgen p.user (st.cgen p.user + 1)
                 used := fun v h => if v = p.user then (if h ∈ hs then some false else if k.keepOld then st.used v h
                   else none) else st.used v h }
     else st
   | (now, .remove p a) =>
-    if ownLogin k p && p.fresh && judge k st p.user now a then
-      { st with fac := Function.update st.fac p.user none, used := fun v h => if v = p.user then none else st.used v h }
-    else if ownLogin k p && p.fresh && k.removeCounts then { st with fac := failFac k st p.user now a }
+    if ownLogin k p && p.fresh && confirmed st p.user && judge k st p.user now a then
+      let st' := use k st p.user a
+      { st' with fac := Function.update st'.fac p.user none
+                 used := fun v h => if v = p.user ∧ st.pk v = false then none else st'.used v h
+                 log := st.log ++ [(p.user, proofOf st p.user a)] }
+    else if ownLogin k p && p.fresh && confirmed st p.user && k.removeCounts then
+      { st with fac := failFac k st p.user now a }
     else st
+  | (_, .passkey u b) =>
+    { st with pk := Function.update st.pk u b
+              used := fun v h => if v = u ∧ b = false ∧ confirmed st v = false then none else st.used v h }
 
 def run (k : Cfg) : St → List (Nat × Ev) → St
   | st, [] => st
@@ -620,13 +650,14 @@ theorem invR_reset {log used cgen} (hi : InvR log used cgen) (u : User) (nu : Ha
     · simp only [Function.update_of_ne hv, hv, ite_false]; exact ⟨hg, hl⟩
   once := hi.once
 
-theorem invR_remove {log used cgen} (hi : InvR log used cgen) (u : User) :
-    InvR log (fun v h => if v = u then none else used v h) cgen where
+/-- The codes of some users deleted. -/
+theorem invR_remove {log used cgen} (hi : InvR log used cgen) (P : User → Prop) [DecidablePred P] :
+    InvR log (fun v h => if P v then none else used v h) cgen where
   le := by
     intro v g h hm
     obtain ⟨hg, hl⟩ := hi.le v g h hm
-    by_cases hv : v = u
-    · subst hv; simp [hg]
+    by_cases hv : P v
+    · simp [hv, hg]
     · simp only [hv, ite_false]; exact ⟨hg, hl⟩
   once := hi.once
 
@@ -732,38 +763,39 @@ theorem honest_amrOf (k : Cfg) (hk : k.emailMfa = false) (u : User) (f : First) 
     Honest ⟨u, amrOf k f, some i, g⟩ := by
   cases f <;> simp [Honest, amrOf, hk]
 
+/-- An accepted second factor, spent and logged, keeps the invariants of the proofs. -/
+theorem inv_use (k : Cfg) (hg : k.guard = .lt) (hu : k.usedCheck = true) {st : St} (hi : Inv k st) {u : User}
+    {now : Nat} (a : Ans) (hj : judge k st u now a = true) :
+    InvT (st.log ++ [(u, proofOf st u a)]) (use k st u a).fac st.gen ∧
+      InvR (st.log ++ [(u, proofOf st u a)]) (use k st u a).used st.cgen := by
+  cases a with
+  | totp c s =>
+    simp only [judge] at hj
+    split at hj
+    · rename_i f hf
+      simp only [hg, Guard.ok, Bool.and_eq_true, decide_eq_true_eq] at hj
+      simp only [use, proofOf, hf, Option.map_some]
+      exact ⟨invT_accept hi.t hf hj.2 _ rfl, invR_log hi.r _ (by intro u g h e; cases e)⟩
+    · cases hj
+  | recovery h =>
+    simp only [judge, hu, Bool.and_eq_true] at hj
+    have hf : st.used u h = some false := by
+      have hj := hj.2
+      split at hj
+      · assumption
+      · cases hj
+      · cases hj
+    simp only [use, proofOf]
+    refine ⟨invT_log (invT_fac hi.t _ (upd_last _ _ (fun f => { f with failures := 0 }) fun _ => rfl)) _ ?_,
+      invR_accept hi.r hf⟩
+    intro u g s e; cases e
+
 theorem inv_win (k : Cfg) (hg : k.guard = .lt) (hu : k.usedCheck = true) (hk : k.emailMfa = false) {st : St}
     (hi : Inv k st) {p : Pend} (hp : p ∈ st.pend) {now : Nat} (hl : live k now p = true) (a : Ans)
     (hj : judge k st p.user now a = true) : Inv k (win k st p a) := by
   have hpu : p.used = false := by
     simp only [live, Bool.and_eq_true, Bool.not_eq_true', decide_eq_true_eq] at hl; exact hl.1.1.1
-  refine ⟨?_, ?_, ?_⟩
-  · cases a with
-    | totp c s =>
-      simp only [judge] at hj
-      split at hj
-      · rename_i f hf
-        simp only [hg, Guard.ok, Bool.and_eq_true, decide_eq_true_eq] at hj
-        simp only [win, use, proofOf, hf, Option.map_some]
-        exact invT_accept hi.t hf hj.2 _ rfl
-      · cases hj
-    | recovery h =>
-      simp only [win, use, proofOf]
-      refine invT_log (invT_fac hi.t _ (upd_last _ _ (fun f => { f with failures := 0 }) fun _ => rfl)) _ ?_
-      intro u g s e; cases e
-  · cases a with
-    | totp c s =>
-      simp only [win, use, proofOf]
-      exact invR_log hi.r _ (by intro u g h e; cases e)
-    | recovery h =>
-      simp only [judge, hu] at hj
-      have hf : st.used p.user h = some false := by
-        split at hj
-        · assumption
-        · cases hj
-        · cases hj
-      simp only [win, use, proofOf]
-      exact invR_accept hi.r hf
+  refine ⟨by cases a <;> exact (inv_use k hg hu hi _ hj).1, by cases a <;> exact (inv_use k hg hu hi _ hj).2, ?_⟩
   · have hn := hi.p.nodup
     refine ⟨?_, ?_, ?_, ?_, ?_⟩
     · have := setPend_map_id st.pend p.id (fun q => { q with used := true }) (fun _ => rfl)
@@ -883,10 +915,17 @@ theorem inv_step {k : Cfg} (hd : Design k) {st : St} (hi : Inv k st) : ∀ e, In
   | (now, .remove p a) => by
     simp only [step]
     split
-    · exact ⟨invT_remove hi.t _, invR_remove hi.r _, hi.p⟩
+    · rename_i h
+      simp only [Bool.and_eq_true] at h
+      have hu := inv_use k hd.guard hd.usedCheck hi a h.2
+      exact ⟨by cases a <;> exact invT_remove hu.1 _,
+        by cases a <;> exact invR_remove hu.2 (fun v => v = p.user ∧ st.pk v = false),
+        by cases a <;> exact hi.p⟩
     · split
       · exact ⟨invT_fac hi.t _ (failFac_last k st p.user now a), hi.r, hi.p⟩
       · exact hi
+  | (_, .passkey u b) =>
+    ⟨hi.t, invR_remove hi.r (fun v => v = u ∧ b = false ∧ confirmed st v = false), hi.p⟩
 
 theorem inv_run {k : Cfg} (hd : Design k) : ∀ {st : St}, Inv k st → ∀ es, Inv k (run k st es)
   | _, hi, [] => hi
@@ -949,12 +988,26 @@ theorem same_step_one_wins {k : Cfg} (hg : k.guard = .lt) {st : St} {p : Pend} {
 theorem not_append_self {l : List (User × Proof)} {x : User × Proof} : l ≠ l ++ [x] := fun h => by
   simpa using congrArg List.length h
 
-/-- **totp_window, per event.** In the design, the event that appends `(u, totp g s)` to the log is a second step or a
-confirm that presented step `s`, and `s` is in the window of THAT event's database instant: `now / 30 - 1 ≤ s ≤
+/-- **totp_window, per event.** In the design, the event that appends `(u, totp g s)` to the log is a second step, a
+confirm or a remove that presented step `s`, and `s` is in the window of THAT event's database instant: `now / 30 - 1 ≤ s ≤
 now / 30`. -/
 theorem totp_in_window_step {k : Cfg} (hw : k.window = true) (hc : k.confirmCheck = true) {st : St} {now : Nat}
     {e : Ev} {u : User} {g s : Nat} (h : (step k st (now, e)).log = st.log ++ [(u, .totp g s)]) :
-    inWindow now s = true ∧ ((∃ pid c, e = .second pid (.totp c s)) ∨ (∃ p c, e = .confirm p c s)) := by
+    inWindow now s = true ∧ ((∃ pid c, e = .second pid (.totp c s)) ∨ (∃ p c, e = .confirm p c s) ∨
+      (∃ p c, e = .remove p (.totp c s))) := by
+  have key : ∀ (v : User) (a : Ans), judge k st v now a = true → (v, proofOf st v a) = (u, Proof.totp g s) →
+      inWindow now s = true ∧ ∃ c, a = .totp c s := by
+    intro v a hj h
+    cases a with
+    | totp c' s' =>
+      simp only [proofOf, Prod.mk.injEq, Proof.totp.injEq] at h
+      obtain ⟨-, -, rfl⟩ := h
+      simp only [judge] at hj
+      split at hj
+      · simp only [hw, Bool.not_true, Bool.false_or, Bool.and_eq_true] at hj
+        exact ⟨hj.1.1.2, c', rfl⟩
+      · cases hj
+    | recovery h' => simp [proofOf] at h
   cases e with
   | login v f pid =>
     exfalso; simp only [step, start] at h; split at h <;> (try split at h) <;> exact not_append_self h
@@ -969,16 +1022,8 @@ theorem totp_in_window_step {k : Cfg} (hw : k.window = true) (hc : k.confirmChec
       · split at h
         · rename_i hj
           simp only [win, List.append_cancel_left_eq, List.cons.injEq, and_true] at h
-          cases a with
-          | totp c' s' =>
-            simp only [proofOf, Prod.mk.injEq, Proof.totp.injEq] at h
-            obtain ⟨-, -, rfl⟩ := h
-            simp only [judge] at hj
-            split at hj
-            · simp only [hw, Bool.not_true, Bool.false_or, Bool.and_eq_true] at hj
-              exact ⟨hj.1.1.2, .inl ⟨pid, c', rfl⟩⟩
-            · cases hj
-          | recovery h' => simp [proofOf] at h
+          obtain ⟨h1, c, rfl⟩ := key _ a hj h
+          exact ⟨h1, .inl ⟨pid, c, rfl⟩⟩
         · exfalso; split at h <;> exact not_append_self h
       · exact absurd h not_append_self
   | enrol p sec => exfalso; simp only [step] at h; split at h <;> exact not_append_self h
@@ -990,11 +1035,20 @@ theorem totp_in_window_step {k : Cfg} (hw : k.window = true) (hc : k.confirmChec
         simp only [List.append_cancel_left_eq, List.cons.injEq, and_true, Prod.mk.injEq, Proof.totp.injEq] at h
         obtain ⟨-, -, rfl⟩ := h
         simp only [hc, Bool.not_true, Bool.false_or, Bool.and_eq_true] at hh
-        exact ⟨hh.1.2.1, .inr ⟨p, c, rfl⟩⟩
+        exact ⟨hh.1.2.1, .inr (.inl ⟨p, c, rfl⟩)⟩
       · exact absurd h not_append_self
     · exact absurd h not_append_self
   | regen p hs => exfalso; simp only [step] at h; split at h <;> exact not_append_self h
-  | remove p a => exfalso; simp only [step] at h; split at h <;> (try split at h) <;> exact not_append_self h
+  | remove p a =>
+    simp only [step] at h
+    split at h
+    · rename_i hj
+      simp only [Bool.and_eq_true] at hj
+      simp only [List.append_cancel_left_eq, List.cons.injEq, and_true] at h
+      obtain ⟨h1, c, rfl⟩ := key _ a hj.2 h
+      exact ⟨h1, .inr (.inr ⟨p, c, rfl⟩)⟩
+    · exfalso; split at h <;> exact not_append_self h
+  | passkey v b => exact absurd h not_append_self
 
 /-- An event leaves the log as it was or appends one entry. -/
 theorem step_log_cases (k : Cfg) (st : St) : ∀ e, (step k st e).log = st.log ∨ ∃ x, (step k st e).log = st.log ++ [x]
@@ -1019,7 +1073,12 @@ theorem step_log_cases (k : Cfg) (st : St) : ∀ e, (step k st e).log = st.log �
       · simp
     · simp
   | (_, .regen p hs) => by simp only [step]; split <;> simp
-  | (now, .remove p a) => by simp only [step]; split <;> (try split) <;> simp
+  | (now, .remove p a) => by
+    simp only [step]
+    split
+    · exact .inr ⟨_, rfl⟩
+    · split <;> simp
+  | (_, .passkey u b) => .inl rfl
 
 /-- Every entry the log holds after a run was there before, or was appended by one of its events, run on the state the
 run itself reached before that event (`es = pre ++ ev :: post`, the state `run k st pre`). -/
@@ -1037,13 +1096,14 @@ theorem appended_by (k : Cfg) : ∀ (st : St) (es : List (Nat × Ev)) (x : User 
     · exact .inr ⟨e :: pre, ev, post, by rw [hes]; rfl, h'⟩
 
 /-- **totp_window.** In the design, every TOTP step the log holds after a run was there before, or was appended by one
-of the run's events, on the state the run reached before it, and that event is a second step or a confirm that
+of the run's events, on the state the run reached before it, and that event is a second step, a confirm or a remove that
 presented the step in the window of its own instant. -/
 theorem totp_in_window {k : Cfg} (hw : k.window = true) (hc : k.confirmCheck = true) (st : St)
     (es : List (Nat × Ev)) (u : User) (g s : Nat) (hm : (u, Proof.totp g s) ∈ (run k st es).log) :
     (u, Proof.totp g s) ∈ st.log ∨ ∃ pre now e post, es = pre ++ (now, e) :: post ∧
       (step k (run k st pre) (now, e)).log = (run k st pre).log ++ [(u, .totp g s)] ∧ inWindow now s = true ∧
-      ((∃ pid c, e = .second pid (.totp c s)) ∨ (∃ p c, e = .confirm p c s)) := by
+      ((∃ pid c, e = .second pid (.totp c s)) ∨ (∃ p c, e = .confirm p c s) ∨
+        (∃ p c, e = .remove p (.totp c s))) := by
   rcases appended_by k st es _ hm with h | ⟨pre, ⟨now, e⟩, post, hes, h'⟩
   · exact .inl h
   · exact .inr ⟨pre, now, e, post, hes, h', totp_in_window_step hw hc h'⟩
@@ -1067,7 +1127,28 @@ theorem regen_voids_old {k : Cfg} (hk : k.keepOld = false) {st : St} {p : Pr} {h
     (hh : h ∉ hs) (t now : Nat) (ho : (ownLogin k p && p.fresh && p.amr.contains .mfa) = true) :
     judge k (step k st (t, .regen p hs)) p.user now (.recovery h) = false := by
   have ho' : (ownLogin k p = true ∧ p.fresh = true) ∧ Amr.mfa ∈ p.amr := by simpa using ho
-  simp [step, ho', judge, hh, hk]
+  cases hon : on st p.user
+  · have hc : confirmed st p.user = false := by simp only [on, Bool.or_eq_false_iff] at hon; exact hon.1
+    simp [step, ho', hon, judge, hc]
+  · simp [step, ho', hon, judge, hh, hk]
+
+/-- **codes_of_the_set.** While any factor of the user is on, the authenticator or a passkey, an unused code of the user is
+accepted; while none is, no code is, whatever rows there are. -/
+theorem codes_of_the_set {k : Cfg} (hs : k.codesOfTotp = false) (st : St) (u : User) (h : Hash) (now : Nat) :
+    (on st u = true → st.used u h = some false → judge k st u now (.recovery h) = true) ∧
+      (on st u = false → judge k st u now (.recovery h) = false) := by
+  constructor <;> intro hon <;> simp +contextual [judge, hs, hon]
+
+/-- **set_widens.** Whatever second factor the authenticator's own codes let in is let in when the codes are the set's:
+the change locks nobody out. -/
+theorem set_widens {k : Cfg} {st : St} {u : User} {now : Nat} {a : Ans}
+    (h : judge { k with codesOfTotp := true } st u now a = true) : judge { k with codesOfTotp := false } st u now a = true := by
+  cases a with
+  | totp c s => exact h
+  | recovery g =>
+    simp only [judge, ite_true, Bool.and_eq_true] at h
+    simp only [judge, on, h.1, Bool.true_or, Bool.false_eq_true, ite_false, Bool.true_and]
+    exact h.2
 
 /-! ## pending_once -/
 
@@ -1187,14 +1268,19 @@ theorem closed_gives_nothing {k : Cfg} (hd : Design k) (i : Nat) :
         · split <;> exact ⟨⟨q, hq, hqi, hc⟩, rfl⟩
         · exact ⟨⟨q, hq, hqi, hc⟩, rfl⟩
       | regen p hs => simp only [step]; split <;> exact ⟨⟨q, hq, hqi, hc⟩, rfl⟩
-      | remove p a => simp only [step]; split <;> (try split) <;> exact ⟨⟨q, hq, hqi, hc⟩, rfl⟩
+      | remove p a =>
+        simp only [step]
+        split
+        · cases a <;> exact ⟨⟨q, hq, hqi, hc⟩, rfl⟩
+        · split <;> exact ⟨⟨q, hq, hqi, hc⟩, rfl⟩
+      | passkey u b => exact ⟨⟨q, hq, hqi, hc⟩, rfl⟩
     simp only [run]
     rw [closed_gives_nothing hd i (step k st e) es (inv_step hd hi e) key.1, key.2]
 
 /-! ## enrolled_needs_second, amr_honest -/
 
-/-- **enrolled_needs_second.** Under ANY schedule, from a clean store, every family issued while its user's factor was
-confirmed carries `otp` and came through a pending row of that user, consumed. -/
+/-- **enrolled_needs_second.** Under ANY schedule, from a clean store, every family issued while a factor of its user was
+on, the authenticator or a passkey, carries `otp` and came through a pending row of that user, consumed. -/
 theorem enrolled_needs_second {k : Cfg} (hd : Design k) {st : St} (h0 : Clean st) (sc : Sched) :
     ∀ f ∈ (run k st (committed sc)).fams, f.gated = true →
       Amr.otp ∈ f.amr ∧ ∃ q ∈ (run k st (committed sc)).pend, f.via = some q.id ∧ q.used = true ∧ q.user = f.user := by
@@ -1213,9 +1299,9 @@ theorem amr_honest {k : Cfg} (hd : Design k) {st : St} (h0 : Clean st) (sc : Sch
 
 /-! ## enrol_pending_until_proven -/
 
-/-- **enrol_pending_until_proven, gates nothing.** A first factor of a user whose factor is unconfirmed (or absent)
-issues a family at once, with the first factor's `amr`. -/
-theorem unconfirmed_gates_nothing {k : Cfg} {st : St} {u : User} (hu : confirmed st u = false) (now : Nat) (f : First)
+/-- **enrol_pending_until_proven, gates nothing.** A first factor of a user with no passkey, whose authenticator is
+unconfirmed (or absent), issues a family at once, with the first factor's `amr`. -/
+theorem unconfirmed_gates_nothing {k : Cfg} {st : St} {u : User} (hu : on st u = false) (now : Nat) (f : First)
     (pid : Nat) : (step k st (now, .login u f pid)).fams = st.fams ++ [⟨u, [f.amr], none, false⟩] := by
   simp [step, start, hu]
 
@@ -1286,12 +1372,13 @@ theorem confirm_by_own_code {k : Cfg} (hd : Design k) (hk : k.confirmCheck = tru
     · rw [ha] at hb; cases hb
   | regen p hs =>
     exfalso; revert ha; simp only [step]; split <;> simpa [confirmed] using hb
+  | passkey v b => simp only [step, confirmed] at ha hb; rw [hb] at ha; cases ha
   | remove p a =>
     exfalso; revert ha; simp only [step]
     split
     · by_cases hv : u = p.user
       · subst hv; simp [confirmed]
-      · simp only [confirmed, Function.update_of_ne hv]; simpa [confirmed] using hb
+      · cases a <;> (simp only [confirmed, use, Function.update_of_ne hv]; simpa [confirmed] using hb)
     · split
       · simp only [confirmed_eq]; rw [failFac_map _ _ _ _ _ (·.confirmed) (fun _ _ _ => rfl)]
         rw [confirmed_eq] at hb; simp [hb]
@@ -1310,10 +1397,35 @@ theorem enrolled_start (k : Cfg) (st : St) (now : Nat) (u v : User) (f : First) 
   · split <;> rfl
   · rfl
 
+/-- An accepted second factor changes nothing of what anybody has enrolled. -/
+theorem enrolled_use {k : Cfg} (hu : k.usedCheck = true) {st : St} {v : User} {now : Nat} {a : Ans}
+    (hj : judge k st v now a = true) (u : User) : enrolled (use k st v a) u = enrolled st u := by
+  cases a with
+  | totp c s =>
+    simp only [enrolled, use]
+    by_cases hv : u = v
+    · subst hv; simp only [Function.update_self]
+      cases st.fac u <;> rfl
+    · rw [Function.update_of_ne hv]
+  | recovery h =>
+    have hf : st.used v h = some false := by
+      simp only [judge, hu, Bool.and_eq_true] at hj
+      have hj := hj.2
+      split at hj <;> first | assumption | cases hj
+    simp only [enrolled, use,
+      upd_map st.fac v (fun f => { f with failures := 0 }) (fun f => (f.sec, f.confirmed)) (fun _ => rfl) u,
+      Prod.mk.injEq, true_and]
+    funext h'
+    by_cases e : u = v ∧ h' = h
+    · obtain ⟨rfl, rfl⟩ := e; simp [hf]
+    · simp [e]
+
 /-- **factor_by_own_login.** In the design, an event that changes what user `u` has enrolled is an enrol, confirm,
-regenerate or remove whose caller is `u` itself, a person, with a login access token. -/
+regenerate or remove whose caller is `u` itself, a person, with a login access token; or the end of `u`'s last passkey,
+which takes the codes along when no authenticator is on (`hp`: who may is `Passkey.cred_write_check`'s and the
+administrator's). -/
 theorem factor_by_own_login {k : Cfg} (hd : Design k) (hcr : k.credCheck = true) {st : St} {now : Nat} {e : Ev}
-    {u : User} (hc : enrolled (step k st (now, e)) u ≠ enrolled st u) :
+    {u : User} (hc : enrolled (step k st (now, e)) u ≠ enrolled st u) (hp : e ≠ .passkey u false) :
     ∃ p : Pr, p.user = u ∧ p.kind = .person ∧ p.cred = .login ∧
       ((∃ sec, e = .enrol p sec) ∨ (∃ c s, e = .confirm p c s) ∨ (∃ hs, e = .regen p hs) ∨ (∃ a, e = .remove p a)) := by
   have own : ∀ p : Pr, ownLogin k p = true → p.kind = .person ∧ p.cred = .login := by
@@ -1333,23 +1445,8 @@ theorem factor_by_own_login {k : Cfg} (hd : Design k) (hcr : k.credCheck = true)
       split
       · split
         · rename_i hj
-          cases a with
-          | totp c s =>
-            simp only [enrolled, win, use]
-            by_cases hv : u = p.user
-            · subst hv; simp only [Function.update_self]
-              cases st.fac p.user <;> rfl
-            · rw [Function.update_of_ne hv]
-          | recovery h =>
-            have hf : st.used p.user h = some false := by
-              simp only [judge, hd.usedCheck] at hj; split at hj <;> first | assumption | cases hj
-            simp only [enrolled, win, use,
-              upd_map st.fac p.user (fun f => { f with failures := 0 }) (fun f => (f.sec, f.confirmed)) (fun _ => rfl) u,
-              Prod.mk.injEq, true_and]
-            funext h'
-            by_cases e : u = p.user ∧ h' = h
-            · obtain ⟨rfl, rfl⟩ := e; simp [hf]
-            · simp [e]
+          exact (by cases a <;> rfl : enrolled (win k st p a) u = enrolled (use k st p.user a) u).trans
+            (enrolled_use hd.usedCheck hj u)
         · split <;> (simp only [enrolled]; rw [failFac_map _ _ _ _ _ (fun f => (f.sec, f.confirmed)) (fun _ _ _ => rfl)])
       · rfl
   | enrol p sec =>
@@ -1380,7 +1477,7 @@ theorem factor_by_own_login {k : Cfg} (hd : Design k) (hcr : k.credCheck = true)
     · rename_i h
       simp only [Bool.and_eq_true] at h
       by_cases hv : p.user = u
-      · exact ⟨p, hv, (own p h.1.1).1, (own p h.1.1).2, .inr (.inr (.inl ⟨hs, rfl⟩))⟩
+      · exact ⟨p, hv, (own p h.1.1.1).1, (own p h.1.1.1).2, .inr (.inr (.inl ⟨hs, rfl⟩))⟩
       · exfalso; apply hc
         simp only [enrolled, Function.update_of_ne (Ne.symm hv), Ne.symm hv, ite_false]
     · exact absurd rfl hc
@@ -1390,13 +1487,23 @@ theorem factor_by_own_login {k : Cfg} (hd : Design k) (hcr : k.credCheck = true)
     · rename_i h
       simp only [Bool.and_eq_true] at h
       by_cases hv : p.user = u
-      · exact ⟨p, hv, (own p h.1.1).1, (own p h.1.1).2, .inr (.inr (.inr ⟨a, rfl⟩))⟩
+      · exact ⟨p, hv, (own p h.1.1.1).1, (own p h.1.1.1).2, .inr (.inr (.inr ⟨a, rfl⟩))⟩
       · exfalso; apply hc
-        simp only [enrolled, Function.update_of_ne (Ne.symm hv), Ne.symm hv, ite_false]
+        rw [← enrolled_use hd.usedCheck h.2 u]
+        simp only [enrolled, Function.update_of_ne (Ne.symm hv), Ne.symm hv, false_and, ite_false]
     · exfalso; apply hc
       split
       · simp only [enrolled]; rw [failFac_map _ _ _ _ _ (fun f => (f.sec, f.confirmed)) (fun _ _ _ => rfl)]
       · rfl
+  | passkey v b =>
+    exfalso; apply hc
+    have : ¬ (u = v ∧ b = false ∧ confirmed st u = false) := fun h => hp (by rw [h.1, h.2.1])
+    simp only [step, enrolled, this, ite_false]
+
+/-- **remove_needs_authenticator.** Where no authenticator is on, a remove changes nothing, whatever answers it: the codes
+of a person with a passkey alone are neither spent nor counted by it. -/
+theorem remove_needs_authenticator (k : Cfg) {st : St} {p : Pr} (h : confirmed st p.user = false) (now : Nat) (a : Ans) :
+    step k st (now, .remove p a) = st := by simp [step, h]
 
 /-- **reset_keeps_factor.** A reset leaves every user's factor and codes as they were (a frame of the step: its
 content is `enrolled_needs_second` over runs with resets, and the control `reset_clearing_bypasses`). -/
@@ -1485,21 +1592,23 @@ theorem totp_success_keeps_count {k : Cfg} (hd : Design k) {st : St} {p : Pend} 
   simp [win, use, hf, hd.totpResets]
 
 /-- **remove_counts.** In the design, a TOTP code of `u` that the judge refused, presented by EITHER caller of the
-shared judge (a second step on a live pending row of `u`, or a remove by `u`'s own fresh login), with the seal open and
+shared judge (a second step on a live pending row of `u`, or a remove, by `u`'s own fresh login, of an authenticator that
+is on), with the seal open and
 the count read at `now` below the cap, writes that count plus one and `failed_at = now`. -/
 theorem remove_counts {k : Cfg} (hd : Design k) {st : St} {u : User} {f : Factor} (hf : st.fac u = some f)
     (ho : k.opens f.sec = true) {now c s : Nat} (hu : eff f now < k.maxFail) {e : Ev}
     (he : (∃ pid p, e = .second pid (.totp c s) ∧ st.pend.find? (fun q => decide (q.id = pid)) = some p ∧
         p.user = u ∧ live k now p = true) ∨
-      (∃ p, e = .remove p (.totp c s) ∧ p.user = u ∧ ownLogin k p = true ∧ p.fresh = true))
+      (∃ p, e = .remove p (.totp c s) ∧ p.user = u ∧ ownLogin k p = true ∧ p.fresh = true ∧ f.confirmed = true))
     (hj : judge k st u now (.totp c s) = false) :
     (step k st (now, e)).fac u = some { f with failures := eff f now + 1, failedAt := now } := by
   have hc : counts k st u now (.totp c s) = true := by simp [counts, hf, ho, unlocked, hu]
   have hff : failFac k st u now (.totp c s) u = some { f with failures := eff f now + 1, failedAt := now } := by
     simp [failFac, hc, hf]
-  rcases he with ⟨pid, p, rfl, hfp, rfl, hlv⟩ | ⟨p, rfl, rfl, hown, hfr⟩
+  rcases he with ⟨pid, p, rfl, hfp, rfl, hlv⟩ | ⟨p, rfl, rfl, hown, hfr, hcf⟩
   · simp only [step, hfp, hlv, hj, ite_true, Bool.false_eq_true, ite_false]; split <;> exact hff
-  · simp only [step, hown, hfr, hj, hd.removeCounts, Bool.and_true, Bool.and_false, Bool.false_eq_true, ite_true,
+  · have hon : confirmed st p.user = true := by simp [confirmed, hf, hcf]
+    simp only [step, hown, hfr, hon, hj, hd.removeCounts, Bool.and_true, Bool.and_false, Bool.false_eq_true, ite_true,
       ite_false]
     exact hff
 
@@ -1566,10 +1675,11 @@ theorem unopened_not_counted {k : Cfg} (hd : Design k) {st : St} {u : User} {f :
     split at h
     · by_cases hpu : u = p.user
       · subst hpu; simp at h
-      · simp only [Function.update_of_ne hpu, hf] at h; cases h; exact le_refl _
+      · cases a <;> (simp only [use, Function.update_of_ne hpu, hf] at h; cases h; exact le_refl _)
     · split at h
       · simp only at h; rw [failFac_unopened hd hf ho, hf] at h; cases h; exact le_refl _
       · rw [hf] at h; cases h; exact le_refl _
+  | (now, .passkey v b), f', h => by simp only [step, hf] at h; cases h; exact le_refl _
 
 /-- The judge reached the comparison for `u` at `now`: the seal opened and the count read at `now` was below the cap
 (the order of the Go: open, check the cap, compare). -/
@@ -1579,14 +1689,14 @@ def compared (k : Cfg) (st : St) (u : User) (now : Nat) : Bool :=
   | none => false
 
 /-- The event, on the state it runs on, is a TOTP code of `u` that the judge compared and refused, from either caller:
-a second step on a live pending row of `u`, or a remove by `u`'s own fresh login. -/
+a second step on a live pending row of `u`, or a remove by `u`'s own fresh login while the authenticator is on. -/
 def judgedWrong (k : Cfg) (st : St) (u : User) : Nat × Ev → Bool
   | (now, .second pid (.totp c s)) =>
     match st.pend.find? (fun q => decide (q.id = pid)) with
     | some p => decide (p.user = u) && live k now p && compared k st u now && !judge k st u now (.totp c s)
     | none => false
   | (now, .remove p (.totp c s)) =>
-    decide (p.user = u) && ownLogin k p && p.fresh && compared k st u now && !judge k st u now (.totp c s)
+    decide (p.user = u) && ownLogin k p && p.fresh && confirmed st u && compared k st u now && !judge k st u now (.totp c s)
   | _ => false
 
 /-- The TOTP codes of `u` compared and refused along a run, each judged on the state the run reached before it. -/
@@ -1634,11 +1744,11 @@ theorem judged_step {k : Cfg} (hd : Design k) {st : St} {u : User} (now : Nat) :
     · cases hw
   | .remove p (.totp c s), hw => by
     simp only [judgedWrong, Bool.and_eq_true, decide_eq_true_eq, Bool.not_eq_true'] at hw
-    obtain ⟨⟨⟨⟨hpu, hown⟩, hfr⟩, hcmp⟩, hj⟩ := hw
+    obtain ⟨⟨⟨⟨⟨hpu, hown⟩, hfr⟩, hcf⟩, hcmp⟩, hj⟩ := hw
     unfold compared at hcmp; split at hcmp
     · rename_i f hf
       simp only [Bool.and_eq_true, unlocked, hd.lockCheck, Bool.not_true, Bool.false_or, decide_eq_true_eq] at hcmp
-      have := remove_counts hd hf hcmp.1 hcmp.2 (.inr ⟨p, rfl, hpu, hown, hfr⟩) hj
+      have := remove_counts hd hf hcmp.1 hcmp.2 (.inr ⟨p, rfl, hpu, hown, hfr, by simpa [confirmed, hf] using hcf⟩) hj
       exact ⟨f, hf, hcmp.2, by simp [cnt, this]⟩
     · cases hcmp
   | .login _ _ _, hw | .reset _ _, hw | .second _ (.recovery _), hw | .enrol _ _, hw
@@ -1763,7 +1873,7 @@ def alice : Pr := ⟨0, .person, .login, true, [.pwd, .otp, .mfa]⟩
 (secret 1); user 2 holds none. -/
 def st0 : St :=
   ⟨fun u => if u ≤ 1 then some ⟨u, 0, true, 0, 0⟩ else none, fun u => if u ≤ 1 then 1 else 0,
-    fun u h => if u = 0 ∧ h = 7 then some false else none, fun u => if u = 0 then 1 else 0, [], [], []⟩
+    fun u h => if u = 0 ∧ h = 7 then some false else none, fun u => if u = 0 then 1 else 0, [], [], [], fun _ => false⟩
 
 /-- Witness (liveness): a password login of user 0 asks the second step; the code of step 10 at 300 s gives a family
 `["pwd","otp","mfa"]`; a second login at 330 s with step 11 gives another. -/
@@ -1785,6 +1895,27 @@ theorem recovery_witness :
     let es := [(0, Ev.login 0 .pwd 1), (0, .second 1 (.recovery 8)), (0, .second 1 (.recovery 7)),
       (0, .login 0 .pwd 2), (0, .second 2 (.recovery 7))]
     (run k0 st0 es).log = [(0, .recovery 1 7)] ∧ (run k0 st0 es).fams.length = 1 := by decide
+
+/-- User 3 has a passkey, no authenticator, and the codes 5 and 6. -/
+def st3 : St := { st0 with
+  used := fun u h => if u = 3 ∧ (h = 5 ∨ h = 6) then some false else none, pk := fun u => u == 3 }
+
+/-- Witness: a person whose only factor is a passkey, which is lost. The password gives a pending step, a code answers it
+once, and the methods are those of an authenticator's code; nothing is written of an authenticator, whatever the wrong
+codes. When the authenticator that person adds is removed again, by a code, that one is spent and the passkey keeps the
+others; when the passkey goes too, no code is left, and a passkey made after it brings none of them back. A remove by
+whoever has no authenticator takes no code. Judged by the authenticator
+alone (`codesOfTotp`), the same person has no way in. -/
+theorem passkey_only_witness :
+    let p : Pr := ⟨3, .person, .login, true, [.pwd, .otp, .mfa]⟩
+    let es := [(0, Ev.login 3 .pwd 1), (0, .second 1 (.recovery 9)), (0, .second 1 (.recovery 5))]
+    let es2 := [(0, Ev.enrol p 8), (300, .confirm p 8010 10), (300, .remove p (.recovery 5))]
+    (run k0 st3 es).fams = [⟨3, [.pwd, .otp, .mfa], some 1, true⟩] ∧ (run k0 st3 es).log = [(3, .recovery 0 5)] ∧
+      (run k0 st3 [(0, .remove p (.recovery 5))]).used 3 5 = some false ∧
+      (run k0 st3 [(0, .remove p (.recovery 5))]).log = [] ∧
+      (run k0 st3 es).fac 3 = none ∧ (run { k0 with codesOfTotp := true } st3 es).fams = [] ∧
+      (run k0 st3 es2).fac 3 = none ∧ (run k0 st3 es2).used 3 5 = some true ∧ (run k0 st3 es2).used 3 6 = some false ∧
+      (run k0 st3 (es2 ++ [(300, .passkey 3 false), (300, .passkey 3 true)])).used 3 6 = none := by decide
 
 /-! ## Controls: each is the real step with one guard cut -/
 
@@ -1841,7 +1972,7 @@ def winSplit (k : Cfg) (st : St) (p : Pend) (a : Ans) (b : Bool) : St :=
   { (if b then use k st p.user a else st) with
     pend := setPend st.pend p.id fun q => { q with used := true }
     log := st.log ++ [(p.user, proofOf st p.user a)]
-    fams := st.fams ++ [⟨p.user, amrOf k p.first, some p.id, confirmed st p.user⟩] }
+    fams := st.fams ++ [⟨p.user, amrOf k p.first, some p.id, on st p.user⟩] }
 
 /-- Control: with the mark in its own transaction, a login whose mark failed leaves the code unused, and the code
 logs in again; in the design the login and the mark are one commit. -/

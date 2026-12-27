@@ -77,6 +77,15 @@ Laws (the ceremonies).
   `unbound_challenge_crosses` (attempt 2 finishes with attempt 1's challenge) and `finish_from_other_session` (a
   challenge begun by the fresh `mfa` session 7 is finished from the attacker's pre-MFA session 8; a design that checks
   at `begin_passkey` and binds the user alone stores the attacker's passkey; session 8 is refused even with `mfa`).
+- the origins that are named (L3 §5.11), a list the application gives at its start. `origin_only`: a list of names changes
+  whether the response's own origin is taken and nothing else of a ceremony. `named_only`: over any run, whatever is
+  accepted came from a named origin, under the one RP ID. `naming_moves_nothing_else`: another list of names touches no
+  ceremony of an origin both lists judge alike, and no passkey. `two_lists`: the application's list and the file of the RP
+  ID's domain must both let a page; so who comes to hold that domain takes nothing at an origin not named, and with its
+  file gone no page outside it has a passkey. Witness `moved_witness`. The price `named_origin_signs_in_as_anyone`: whoever
+  holds a named origin can sign in as anybody who answers with a passkey on a page there; and what they did with that login
+  outlives the name, a passkey of their own first (`unnamed_origin_leaves_its_passkeys`). Control
+  `request_origin_admits_any`: an origin taken from a request is no check.
 - `stored_by_owner`: over any run from no credential, every stored record (live or deleted) was written by an
   accepted `add_passkey` of its id and user whose principal was a person, that user, presenting their own session
   row of the database, fresh at the commit, holding `mfa` when a factor of the user was on in that transaction, the
@@ -109,8 +118,9 @@ The person deleting a passkey always holds their own live session, so condition 
 nothing (`holds_check_vacuous`). The law reads it as `signIn`: a password, a live passkey or a live link, in the
 state AFTER the write. The TOTP is not a sign-in credential.
 
-What it does NOT say. Cryptography (the signature, the attestation statement, the COSE key) is an oracle. Origins and
-the RP ID are one value each; related origins (§5.11) are not modelled. Every ceremony requires UV,
+What it does NOT say. Cryptography (the signature, the attestation statement, the COSE key) is an oracle. An origin is
+a value (scheme, host and port; no parse of it), the RP ID is one value for every ceremony, and what a browser asks of the
+file (its order, its five labels, its redirects, a cache) is `Web.lets`, a membership. Every ceremony requires UV,
 so `uvInitialized` is always true for a record z0 stores; it is kept as L3's record field and never raised. `p.mfa` is
 the presented login's `amr`, a bit of the principal: that it is read from the same login row as `auth_time` is Go-must
 PK-12. A passkey used as the second step after a password is the same verifier (UV required), so it adds nothing to
@@ -139,7 +149,9 @@ The world the Go must make true (the test list; each a PostgreSQL test).
    attempt or user, of the other purpose, or expired: refused; a challenge begun in session A and finished from
    session B of the same user: refused, even when B is fresh with `mfa` (`finish_from_other_session`).
 4. Registration verifies, in `add_passkey`'s transaction: clientDataJSON `type = webauthn.create`, `challenge` (the
-   row above), `origin` in the configured origins, `rpIdHash` = SHA-256 of the RP ID, UP, UV, BE/BS not (0, 1), the
+   row above), `origin` one of the origins the application named at its start, compared whole, never one read from the
+   request, a setting or a record (`named_only`, `request_origin_admits_any`),
+   `rpIdHash` = SHA-256 of the RP ID, UP, UV, BE/BS not (0, 1), the
    credential id at most 1023 bytes (§7.1), the attested public key parsed and its `alg` among the options'
    `pubKeyCredParams` (§7.1); the user can act and the insert's `created_at` is above `cut(K)`; and the check of
    PK-13 in the same transaction, at the commit, not only at `begin_passkey` (`challenge_bound`, `stored_by_owner`).
@@ -892,8 +904,8 @@ theorem challenge_once (rp : RP) (users : ℕ → U) (creds : List Cred) (db : D
   have := cinv_run rp es (s := ⟨users, [], creds, db, totp⟩) (L := []) ⟨by simp, by simp, by simp⟩
   simpa using this
 
-/-- An accepted ceremony used a challenge of its purpose, bound to its principal, inside its expiry, from the RP's
-origin and RP ID: a registration's is bound to the record's user AND to the session that presents the finish (the one
+/-- An accepted ceremony used a challenge of its purpose, bound to its principal, inside its expiry, from an origin of the
+RP that is named, under its RP ID: a registration's is bound to the record's user AND to the session that presents the finish (the one
 that began it); an accepted registration's record is its user's. -/
 theorem challenge_bound (rp : RP) (s : PSt) (t : ℕ) :
     (∀ a p r, regOk rp s a p r t = true →
@@ -912,6 +924,116 @@ theorem challenge_bound (rp : RP) (s : PSt) (t : ℕ) :
   · obtain ⟨-, -, hch, hcl, -⟩ := asOk_some h
     simp only [clientOk, Bool.and_eq_true, beq_iff_eq] at hcl
     exact ⟨chOk_mem hch, hcl.1.1.1.1.2, hcl.1.1.1.2⟩
+
+/-! ### The origins that are named (L3 §5.11, related origins) -/
+
+/-- The relying party with the origins `os` named. The names are a parameter of a run: the application's word at its
+start. No event writes them, so no request, setting or user does. -/
+def RP.naming (rp : RP) (os : List ℕ) : RP := { rp with origins := os }
+
+/-- The response an event presents. -/
+def PEv.resp : PEv → Option Resp
+  | .reg _ _ r | .assert _ r => some r
+  | _ => none
+
+/-- **origin_only.** Which origins are named changes one thing of a ceremony: whether the response's own origin is among
+them. All else of §7.1 and §7.2 (the RP ID hash, the challenge and what it is bound to, the flags, the key, the
+credential-write check) is judged as with that one origin named. -/
+theorem origin_only (rp : RP) (os : List ℕ) (s : PSt) (t : ℕ) (r : Resp) :
+    (∀ a p, regOk (rp.naming os) s a p r t = (os.contains r.origin && regOk (rp.naming [r.origin]) s a p r t)) ∧
+      ∀ b, asOk (rp.naming os) s b r t = if os.contains r.origin then asOk (rp.naming [r.origin]) s b r t else none := by
+  have hc : ∀ q, clientOk (rp.naming os) q r = (os.contains r.origin && clientOk (rp.naming [r.origin]) q r) := by
+    intro q
+    simp only [clientOk, RP.naming, List.contains_cons, beq_self_eq_true, Bool.true_or, Bool.and_true]
+    cases os.contains r.origin <;> simp
+  refine ⟨fun a p => ?_, fun b => ?_⟩
+  · simp only [regOk, hc]
+    simp only [RP.naming, dbOf, fsOf]
+    cases os.contains r.origin <;> simp
+  · unfold asOk
+    cases find s r.cid with
+    | none => simp
+    | some c =>
+      simp only [hc]
+      cases os.contains r.origin <;> simp
+
+/-- **named_only.** Over any run, every accepted ceremony presented a response of the run whose origin is named, with the
+hash of the one RP ID. -/
+theorem named_only (rp : RP) : ∀ (es : List (ℕ × PEv)) (s : PSt), ∀ i ∈ accs rp s es,
+    ∃ te ∈ es, ∃ r, te.2.resp = some r ∧ r.ch = i ∧ rp.origins.contains r.origin = true ∧ r.hash = rp.hash
+  | [], _, i, h => by cases h
+  | te :: es, s, i, h => by
+    rcases List.mem_append.1 h with h | h
+    · refine ⟨te, by simp, ?_⟩
+      obtain ⟨t, e⟩ := te
+      cases e with
+      | reg a p r =>
+        simp only [accepted] at h
+        split at h
+        · rename_i hr
+          have := (challenge_bound rp s t).1 a p r hr
+          exact ⟨r, rfl, by simpa using (by simpa using h : i = r.ch).symm, this.2.1, this.2.2.1⟩
+        · simp at h
+      | assert b r =>
+        simp only [accepted] at h
+        cases hc : asOk rp s b r t with
+        | none => simp [hc] at h
+        | some c =>
+          have := (challenge_bound rp s t).2 b r c hc
+          exact ⟨r, rfl, by simpa [hc] using (by simpa [hc] using h : i = r.ch).symm, this.2.1, this.2.2⟩
+      | _ => simp [accepted] at h
+    · obtain ⟨te', hm, hr⟩ := named_only rp es _ i h
+      exact ⟨te', List.mem_cons_of_mem _ hm, hr⟩
+
+/-- **naming_moves_nothing_else.** Two lists of names that agree on the origins of a run's responses give the same run:
+the same passkeys, the same challenges, the same accepted ceremonies. So an origin that is named, or named no more,
+touches no ceremony of another origin, and no passkey is made again. -/
+theorem naming_moves_nothing_else (rp : RP) (os os' : List ℕ) : ∀ (es : List (ℕ × PEv)) (s : PSt),
+    (∀ te ∈ es, ∀ r, te.2.resp = some r → os.contains r.origin = os'.contains r.origin) →
+      prun (rp.naming os) s es = prun (rp.naming os') s es ∧ accs (rp.naming os) s es = accs (rp.naming os') s es
+  | [], _, _ => ⟨rfl, rfl⟩
+  | (t, e) :: es, s, h => by
+    have h1 : pact (rp.naming os) s t e = pact (rp.naming os') s t e ∧
+        accepted (rp.naming os) s t e = accepted (rp.naming os') s t e := by
+      cases e with
+      | reg a p r =>
+        have := h _ (List.mem_cons_self ..) r rfl
+        simp only [pact, accepted, (origin_only rp os s t r).1, (origin_only rp os' s t r).1, this, and_self]
+      | assert b r =>
+        have := h _ (List.mem_cons_self ..) r rfl
+        simp only [pact, accepted, (origin_only rp os s t r).2, (origin_only rp os' s t r).2, this, and_self]
+      | _ => exact ⟨rfl, rfl⟩
+    have ih := naming_moves_nothing_else rp os os' es (pact (rp.naming os') s t e)
+      fun te hm => h te (List.mem_cons_of_mem _ hm)
+    refine ⟨?_, ?_⟩
+    · simp only [prun, List.foldl_cons, h1.1]; exact ih.1
+    · simp only [accs, h1.1, h1.2, ih.2]
+
+/-- What a browser asks before a page may use the RP ID (§5.1.3, §5.1.4 and §5.11.1): the page is on the RP ID's domain
+or below it (`below`), or its origin is in the file that domain serves at `/.well-known/webauthn` (`none`: no file). -/
+structure Web where
+  below : ℕ → Bool
+  file : Option (List ℕ)
+
+def Web.lets (w : Web) (o : ℕ) : Bool := w.below o || (w.file.getD []).contains o
+
+/-- The response was made in a browser on a page of the origin `o`: the browser wrote the origin, and let the page. -/
+def Made (w : Web) (o : ℕ) (r : Resp) : Prop := r.origin = o ∧ w.lets o = true
+
+/-- **two_lists.** A page takes part in an accepted ceremony only when the application names its origin AND the RP ID's
+domain lets it. So whoever comes to hold that domain, and serves there any file and any page they like, takes nothing at
+an origin that is not named; and once the domain serves no file, no page outside it has a passkey, named or not. -/
+theorem two_lists (rp : RP) (w : Web) (s : PSt) (o t : ℕ) (r : Resp) (hm : Made w o r) :
+    (rp.origins.contains o = false → (∀ a p, regOk rp s a p r t = false) ∧ ∀ b, asOk rp s b r t = none) ∧
+      (w.file = none → w.below o = true) := by
+  obtain ⟨rfl, hl⟩ := hm
+  refine ⟨fun ho => ⟨fun a p => ?_, fun b => ?_⟩, fun hf => by simpa [Web.lets, hf] using hl⟩
+  · rw [Bool.eq_false_iff]
+    intro h
+    rw [((challenge_bound rp s t).1 a p r h).2.1] at ho; cases ho
+  · cases hc : asOk rp s b r t with
+    | none => rfl
+    | some c => rw [((challenge_bound rp s t).2 b r c hc).2.1] at ho; cases ho
 
 /-- A credential authenticates its own user: an accepted assertion logs in the user of THE record of its id (the ids
 are unique), signed by that record's key, and its `userHandle` is present and names that user. -/
@@ -1374,6 +1496,57 @@ theorem passkey_witness :
     (accs rp0 p0 (regEvs ++ [(5, .cutS 1 100)] ++ authEvs 11 0)) = [10, 11] ∧
     (accs rp0 p0 (regEvs ++ [(5, .cut 1 3)] ++ authEvs 11 0)) = [10] := by
   decide
+
+/-- User 1's passkey 5, made at origin 1 (the RP ID's own), answers attempt 3 on a page of the origin `o`. -/
+def atOrigin (o : ℕ) : List (ℕ × PEv) := regEvs ++
+  [(3, .opts ⟨11, .auth, 3, 50, false, none⟩),
+   (4, .assert 3 { ch := 11, typ := .auth, origin := o, hash := 9, cid := 5, key := 77, be := true, bs := true,
+                   handle := some 1 })]
+
+/-- Witness: the application moved from origin 1 to origin 2 and named both. The passkey made at 1 signs in at 2, a new
+one is made at 2 under the same RP ID, and what was done at 1 goes on; before 2 is named, 2 is refused. Named alone, 2 is
+the only one: the old address is closed, whoever holds it. -/
+theorem moved_witness :
+    accs (rp0.naming [1, 2]) p0 (atOrigin 2) = [10, 11] ∧ accs (rp0.naming [1, 2]) p0 (atOrigin 1) = [10, 11] ∧
+      accs (rp0.naming [1]) p0 (atOrigin 2) = [10] ∧
+      (let s := prun (rp0.naming [1]) p0 regEvs
+       asOk (rp0.naming [2]) { s with chs := [⟨12, .auth, 3, 50, false, none⟩] } 3
+          { ch := 12, typ := .auth, origin := 1, hash := 9, cid := 5, key := 77, be := true, bs := true, handle := some 1 } 5 = none) ∧
+      accs (rp0.naming [2]) p0 [(1, .opts ⟨10, .reg, 1, 50, false, some 7⟩),
+        (2, .reg 1 pA { ch := 10, typ := .reg, origin := 2, hash := 9, cid := 6, key := 78 })] = [10] := by decide
+
+/-- The price of a name. Attempt 3 is a stranger's, who asked for its options and shows them to user 1 on a page of an
+origin they hold; the browser lets it (the file lists 2) and user 1 answers. Named, the origin gives the stranger's attempt
+a login as user 1. Not named, nothing, whatever the file says. -/
+theorem named_origin_signs_in_as_anyone :
+    let w : Web := ⟨fun o => o == 1, some [2, 66]⟩
+    let r (o : ℕ) : Resp :=
+      { ch := 11, typ := .auth, origin := o, hash := 9, cid := 5, key := 77, be := true, bs := true, handle := some 1 }
+    let s := prun rp0 p0 (regEvs ++ [(3, .opts ⟨11, .auth, 3, 50, false, none⟩)])
+    w.lets 2 = true ∧ w.lets 66 = true ∧ (asOk (rp0.naming [1, 2]) s 3 (r 2) 4).map (·.user) = some 1 ∧
+      asOk (rp0.naming [1, 2]) s 3 (r 66) 4 = none := by decide
+
+/-- The price goes on after the name: what a login taken at a named origin did stays done. The origins 1 and 2 are named. The
+login that somebody took at 2 (its session is the one of `pA`, fresh, with `mfa`: a passkey's always is) adds the passkey 6
+of their own key 99, on a page at 2. Then 2 is named no more, and it takes no ceremony; the key 99 signs in as user 1 at
+origin 1 for as long as nobody deletes the passkey 6. -/
+theorem unnamed_origin_leaves_its_passkeys :
+    let s := prun (rp0.naming [1, 2]) p0 (regEvs ++
+      [(5, .opts ⟨20, .reg, 1, 50, false, some 7⟩),
+       (6, .reg 1 pA { ch := 20, typ := .reg, origin := 2, hash := 9, cid := 6, key := 99 })])
+    let s' : PSt := { s with chs := [⟨30, .auth, 4, 50, false, none⟩] }
+    let r (o : ℕ) : Resp := { ch := 30, typ := .auth, origin := o, hash := 9, cid := 6, key := 99, handle := some 1 }
+    (asOk (rp0.naming [1]) s' 4 (r 1) 10).map (·.user) = some 1 ∧ asOk (rp0.naming [1]) s' 4 (r 2) 10 = none ∧
+      asOk (rp0.naming [1]) (pact (rp0.naming [1]) s' 9 (.delete pA 6)) 4 (r 1) 10 = none := by decide
+
+/-- Control, the origin taken from a request (its `Host`, its `Origin`, the client data itself): it is judged against
+itself, so ANY origin passes, and the check is gone. A page at 66, below the RP ID's domain or of whoever holds that domain now,
+gets the login; the design refuses it. -/
+theorem request_origin_admits_any (rp : RP) (s : PSt) (b t o : ℕ) (r : Resp) :
+    asOk (rp.naming [o]) s b { r with origin := o } t = asOk (rp.naming [r.origin]) s b r t ∧
+      accs (rp0.naming [66]) (prun rp0 p0 regEvs) ((atOrigin 66).drop 2) = [11] ∧ accs rp0 p0 (atOrigin 66) = [10] := by
+  refine ⟨?_, by decide⟩
+  simp [asOk, chOk, clientOk, credOk, RP.naming, find]
 
 /-- Control (the check without `used`): the same synced response, submitted twice on one challenge, is accepted twice. -/
 def chOkNoOnce (s : PSt) (p : Purpose) (b : ℕ) (σ : Option ℕ) (r : Resp) (t : ℕ) : Bool :=
