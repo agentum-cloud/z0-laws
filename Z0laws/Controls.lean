@@ -123,13 +123,14 @@ Laws:
     caller's get shows; an input over records that they could read in their own list (`Read.told`, below); a test of
     `$request.writers` against their own id or chain; a count whose only test is that a field, never empty, is their own
     id (this one by decision: the word may tell the caller how many records are about them, those that no read shows them
-    among them, `bare_own_count_tells`, and nothing of another record, `own_read_of_own_records`). The other side of a test of who voted must be told like any other, else that
-    input is unknown; except `$request.writers` under a `not`, whose answer is the same whoever they are. Withheld by WHICH
+    among them, `bare_own_count_tells`, and nothing of another record, `own_read_of_own_records`). The other side
+    of a test of who voted must be told like any other, else that input is unknown; except `$request.writers` under a `not`, whose answer is the same whoever they are. Withheld by WHICH
     tests are untold, never by their values;
   - a list that a caller may see whole may be one whose rows read no field of the records listed (`a count of my own
     memberships is one or more`): it is judged once, as a fact of the caller, not refused for having a condition. This too is
-    by decision and beside the rule of `Read.told`: that the word is missing may tell whether that fact holds, which the list
-    itself does not say when it is empty (`whole_by_a_fact_tells`).
+    by decision and beside the rule of `Read.told`, and only where each read of such a row has a test that a field is the
+    caller's own id: that the word is missing may tell whether that fact about them holds, which the list itself does not
+    say when it is empty (`whole_by_a_fact_tells`).
   Not modelled: that the votes can be had (somebody who may vote, enough of them, votes by two people that one input
   wants, the request itself: `ApprovalRequest` binds its revision, one run, one use); a test that compares the cited id with a
   field; the lists of `fields` of allow rows on a real patch; a create's control (no record); a deny row that reads an
@@ -148,7 +149,9 @@ Laws:
   `Read.told` takes no world: that the word is missing tells of the rows and not of a record. `own_read_of_own_records`: all
   that a read with a known field that is never empty can tell, whatever the list shows: the records that hold the value.
   Covered are a count, an aggregate of one field and a list of values, over the LIVE records. A path over an edge is no
-  `Read`: over an edge of a resource to itself it goes through deleted records, which no list shows.
+  `Read`: over an edge of a resource to itself it goes through deleted records too. The caller's view of it is then the
+  whole list, the deleted records with it, which a list shows to whoever asks for them and may read the live ones: the rows
+  cannot tell the two apart. So a path is told where that list is whole (no law here).
   Witnesses `department_keeps_the_word` (the count of a member's own departments, the directory closed to them),
   `told_by_a_literal`. Controls, each two worlds with one list and two answers, and a looser rule that calls the read told:
   `empty_known_field_tells`, `deny_row_left_out_tells`, `null_test_on_absence_tells`, `masked_field_tells`,
@@ -165,7 +168,8 @@ Laws:
   - the mask of a field that no answer holds (the writers of a record, a secret) is never TRUE;
   - a field that is not known is UNKNOWN, and not empty: no record is made up of the known fields and judged;
   - a known value is one that is told, read in the type of its field, and equality is all that a test can see of a value;
-  - a path over an edge of a resource to itself is never told; one over a resource of links is where its list is whole;
+  - a path, over an edge of a resource to itself or over a resource of links, is told where the list of the resource it
+    walks is whole and a get hides no field of it, and by no known field;
   - the caller's id is not needed by the law: with no known field the rule is that the rows show the whole list.
   Not modelled: the pages and the order of a list; the time an answer takes; that a list tells a hidden field from an empty
   one (it tells more).
@@ -2531,10 +2535,13 @@ def wholeByFact (list : Scope ℕ ℕ) (σ : Snap ℕ ℕ) : Bool :=
   list.allow.reads.isEmpty && list.deny.reads.isEmpty && list.sees (Cnd.ev σ fun _ => none)
 
 /-- What the second way to be told tells, one that an application takes by decision and by no law of the rows: a list given by
-a fact of the caller ("they are a clerk": here, that the record 5 is there), judged once, by the data. Where the fact holds
+a fact of the caller ("they are a clerk": here, that the record 5, which names them, is there), judged once, by the data.
+Where the fact holds
 the list shows every record, so the answer is the caller's own (`shown_read_same`: `Shows` holds, the last part). But whether it is
 told is itself the fact: with no record to list, the list is empty for a clerk and for another, and the word is there for one
-of them. By the rows it is missing for both. -/
+of them. By the rows it is missing for both. So the fact must be the caller's: each read of such a row fixes a field to their
+own id, and what the word can tell is about them. The model does not know whose the record 5 is; of a record that names
+somebody else, or nobody, the same two worlds would tell that it is there. -/
 theorem whole_by_a_fact_tells :
     let list : Scope ℕ ℕ := ⟨other5, always false⟩
     let R : Read ℕ ℕ := { known := [], rest := isIn 1 [1] }
