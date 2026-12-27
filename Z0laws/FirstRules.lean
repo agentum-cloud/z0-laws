@@ -64,8 +64,11 @@ Laws. "Installed" is `Ever`: some decision was ever made. "With owners" is `Owne
   holds, so a Need that a foreign table alone would meet refuses it. `app_table_repairs`: the application can always put
   that right by a table of its own, and no foreign table needs to be in force for it.
 - `upgrade_same`, `upgrade_run_same`: from an installed application every start, and with owners every run, is the same
-  under `before` and under the design: the release that closes the first install to foreign tables moves nothing there,
-  and a foreign table in force stays so (`foreign_at_install`).
+  under `before` and under the design, for every resource but core's: the release that closes the first install to
+  foreign tables moves nothing there, and a foreign table in force stays so (`foreign_at_install`). Both sides have the
+  same tables of core and owners that both accept. Where a module's table stood for a resource of core, a later hand-over
+  puts the application's or core's back (`handover_moves_core_only` with another `seedFor`, World 8), and one whose new
+  owner only a foreign table admitted is refused (World 9).
 - `rename_keeps`: a migration that renames a resource in `known` and in its decision gives the new name what the old had.
 - `refused_then_repaired`: a refused start left nothing, so the repaired program starts and opens, before a first install
   or after. `upgraded_then_new`: an older installation upgraded without the module finds it new afterwards.
@@ -86,13 +89,16 @@ asked), `older_by_owners_opens` (an older installation told by its declared owne
 `unasked_need_locks` (no Need asked before the commit), `first_install_locks`, `upgrade_with_module_locks` and
 `leftovers_lock` (only those on a new resource), `rename_of_known_alone_locks`, `stale_read_reopens`.
 
-What it does NOT say. The table of a resource is the merged one: rows another entry adds to it (an extend) go in force
-with it, whoever wrote them, and an extend of a table that was there is a draft: so by an extend a module still opens,
-at the first install, a resource of the application, of another module or of core, with no yes but the deploy's. Flows
-and records of a module: a later start leaves the first as drafts and never makes the second. What a table admits
-(`Need.adm` is any function). That a module's tables are good: listing it is the deploy's word, as the first install is.
-A name taken over: a resource that the application itself served under the name is in `known`, so a module that declares
-it later gets a draft.
+What it does NOT say. Anything of core's own resources, which are not in `R`: that a module's whole table for one of
+them, the decisions included, never goes in force is asked of the implementation (World 8) and proved nowhere here. The
+table of a resource is the merged one: rows another entry adds to it (an extend) go in force with it, whoever wrote
+them, and an extend of a table that was there is a draft: so by an extend a module still opens, at the first install, a
+resource of the application, of another module or of core, with no yes but the deploy's. Flows and records of a module:
+the first install puts its flows in force when what they call has a table, and makes its first records, those of another
+module's resource too (as the module that declares it), judged by the table the program means for it; a later start
+leaves the flows as drafts and never makes the records. What a table admits (`Need.adm` is any function). That a
+module's tables are good: listing it is the deploy's word, as the first install is. A name taken over: a resource that
+the application itself served under the name is in `known`, so a module that declares it later gets a draft.
 With no owner declared and no decision at all, none ever made or every one deleted and purged, the next start is a first
 install, as before, and opens what `known` holds too (`no_owner_no_decision_installs`; `once` asks for an owner).
 A core resource that a release adds has no table in force until a hand-over, as before.
@@ -125,12 +131,16 @@ The world the implementation must make true.
 6. One module declares a resource, and one entry seeds it, but the application's, which replaces the module's. Who gives a
    table is kept with it up to the write: an application's entry merged into a foreign table is a draft with it.
 7. A decision is made only for a resource the program serves; so a decision outside `known` is the older release's.
-8. Core stands to its own resources, which are not in `R`, as the declaring module does: the table put in force there, by a
-   first install and by a hand-over, is the application's or else core's. A whole table that a module gives for one of
-   them takes the place of neither; left out of the writes alone, with core's still replaced by it, it would leave the
-   decisions with no table and nobody to change them.
-9. What else a start judges by the tables of the program (the owners' accounts, first records) or puts in force because a
-   table is there (a flow) reads the tables it puts in force, never a foreign one.
+8. Core stands to its own resources, which are not in `R`, as the declaring module does: the table put in force there,
+   by a first install and by a hand-over, is the application's or, when owners are declared, core's. A whole table that
+   a module gives for one of them takes the place of neither; left out of the writes alone, with core's still replaced
+   by it, it would leave the decisions with no table and nobody to change them.
+9. What else a start judges by the tables of the program (the owners' accounts, first records) reads the tables the
+   program means (`ownTab`; of core's resources the application's alone, the others are closed to it), whether this
+   start puts them in force or not, and never a foreign one. At a hand-over the table of the accounts is known and is
+   not put in force again, and it judges the new owner all the same: read from the tables of this start alone, a
+   hand-over to somebody who has no account is refused. A flow of the program goes in force, at the first install alone,
+   when what it calls has a table which that start puts in force.
 -/
 
 namespace Z0laws.FirstRules
@@ -435,7 +445,8 @@ theorem nothing_moves (p : Prog R T) (A I N : List Nat) (s s' : St R T) (he : Ev
 /-- Rule: "its own only". Whatever the state, a first install included: a resource whose table in force a start changes had
 no decision, live or deleted, and what is in force after it is the application's table for it or, when the application has
 none, that of the module that declares it. So a foreign table is never put in force by a start. In an installed
-application the resource is a module's, and `known` was there and lacked it. -/
+application the resource is a module's, and `known` was there and lacked it. `r` is no resource of core: that a module's
+whole table for one of those does not go in force is World 8, which nothing here proves. -/
 theorem own_only (p : Prog R T) (A I N : List Nat) (s s' : St R T) (h : start (form b) p A I N s = some s') (r : R)
     (hc : s'.inForce r ≠ s.inForce r) :
     s.dec r = none ∧
@@ -656,9 +667,13 @@ theorem once_served (p q : Prog R T) (A I N A' I' N' : List Nat) (es : List (Ev 
 
 /-! ### The release that closes the first install to foreign tables -/
 
-/-- Rule: "an upgrade to it moves nothing". Of an installed application, with an owner or none, a start of any program is
-the same under the form before and under this one, refusals included. So `nothing_moves` holds over it: a foreign table
-that the form before put in force stays in force. -/
+/-- Rule: "an upgrade to it moves nothing". Of an installed application, with an owner or none, a start of any program
+is the same under the form before and under this one, refusals of a Need included. So `nothing_moves` holds over it: a
+foreign table that the form before put in force stays in force. It speaks of every resource but core's: `p.seedFor`,
+core's tables for new owners, is one on both sides, and `A`, `I` are owners whom both releases resolve. Where a module
+gave a table for a resource of core, the release changes `seedFor`, and the next hand-over (no other start) puts the
+application's or core's back (World 8); where only a foreign table admitted a new owner's account, it is refused (World
+9). -/
 theorem upgrade_same (p : Prog R T) (A I N : List Nat) (s : St R T) (he : Ever s) :
     start (before b) p A I N s = start (form b) p A I N s := by
   have hp : ∀ r, plan (before b) p s r = plan (form b) p s r := fun r => by simp only [plan, he, ite_true]; rfl
@@ -666,8 +681,8 @@ theorem upgrade_same (p : Prog R T) (A I N : List Nat) (s : St R T) (he : Ever s
   simp only [start, startOn, hf, hp]
   rfl
 
-/-- The same over any run of an application with owners: the two releases, one after the other or in turns, do what one of
-them does. -/
+/-- The same, within the same bounds, over any run of an application with owners: the two releases, one after the other
+or in turns, do what one of them does. -/
 theorem upgrade_run_same (es : List (Ev R T)) (s : St R T) (ho : Owned s) :
     run (before b) s es = run (form b) s es := by
   induction es generalizing s with
@@ -1087,10 +1102,13 @@ theorem foreign_at_install :
     after design [new { guest with app := fn [(0, 10), (1, 5)] }] 0 = some (some 10) ∧
     after design [new { guest with app := fn [(0, 10), (1, 5)] }] 1 = some (some 5) ∧
     after (before true) [new guest] 0 = some (some 30) ∧ after (before true) [new guest] 1 = some (some 21) ∧
+    after (before true) [new guest] 2 = some (some 12) ∧ after (before true) [new guest] 3 = some (some 31) ∧
+    after (before true) [new { guest with app := fn [(0, 10), (1, 5)] }] 0 = some (some 10) ∧
+    after (before true) [new { guest with app := fn [(0, 10), (1, 5)] }] 1 = some (some 5) ∧
     ((run (before true) (empty Kinds.twoP) [new guest]).bind fun s =>
       (run design s [new guest, .start guest [2] [2] []]).map (·.inForce 0)) = some (some 30) :=
   ⟨by decide, by decide, by decide, by decide, ⟨_, rfl, by decide, by decide⟩, by decide, by decide, by decide, by decide,
-    by decide⟩
+    by decide, by decide, by decide, by decide, by decide⟩
 
 /-- A handler needs the users, and only the other module gives a table for them. By the design the first install is refused;
 with a table of the application's own it is accepted, and so it is with one of the declaring module's. Under the form
@@ -1106,12 +1124,24 @@ theorem foreign_need_refused :
     after { design with ask := .none } [new q, r, r] 1 = some none := by decide
 
 /-- What a first install leaves to an owner: a resource with a foreign table alone and with no Need on it is closed, and
-known. A table that the application gives for it later is a draft too, so no deploy opens it (`once_served`); the change of its decision by
-an owner does, and the later starts keep it. -/
+known. A table that the application gives for it later is a draft too, so no deploy opens it (`once_served`); the change
+of its decision by an owner does, and the later starts keep it.
+With no owner declared a program that makes no decision is followed by another first install, which puts the
+application's table in force. A foreign draft is a decision and ends that: the application's table is a draft from then
+on, also for the start that declares an owner, and that owner has to put one in force. The form before had the foreign
+table in force there. -/
 theorem foreign_draft_waits :
     let own := new { guest with app := fn [(1, 5)] }
+    let p (l : List (Fin 4 × Nat)) : Prog (Fin 4) Nat := { own := [0], mods := [identity [], part l []] }
+    let q (l : List (Fin 4 × Nat)) : Prog (Fin 4) Nat := { p l with app := fn [(1, 5)] }
+    let nobody (p : Prog (Fin 4) Nat) : E := .start p [] [] []
     after design [new guest, own, own] 1 = some none ∧
-    after design [new guest, .api 1 ⟨true, some 21⟩, own, new guest] 1 = some (some 21) := by decide
+    after design [new guest, .api 1 ⟨true, some 21⟩, own, new guest] 1 = some (some 21) ∧
+    after design [nobody (p []), nobody (q [])] 1 = some (some 5) ∧
+    after design [nobody (p [(1, 21)]), nobody (q [(1, 21)]), nobody (q [(1, 21)])] 1 = some none ∧
+    after design [nobody (p [(1, 21)]), new (q [(1, 21)]), new (q [(1, 21)])] 1 = some none ∧
+    after design [nobody (p [(1, 21)]), new (q [(1, 21)]), .api 1 ⟨true, some 5⟩, new (q [(1, 21)])] 1 = some (some 5) ∧
+    after (before true) [nobody (p [(1, 21)])] 1 = some (some 21) := by decide
 
 /-- Control (`keep` = what the start serves): the module is listed, its clients closed on purpose, taken away, and listed
 again in a version that seeds them: a `known` that shrank opens them. -/
