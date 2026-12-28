@@ -50,22 +50,38 @@ decision by anybody (created, activated, taken out, deleted, restored: the row b
 is gone; `core`, a change of core's tables.
 `Cfg` names each part of the design; a control drops or changes one of them.
 
-Laws of a start of this release, `p` any program. "Installed" is `Ever`: some decision was ever made.
-- `own_only`: whatever the state, what a start changes in force had no decision, and it gets the table that a module of the
-  platform has for a resource which it declares. The converse: `first_rules_open` (installed, each new resource of one gets
-  it) and `first_install` (each resource of one does, and every other is closed with no decision).
+Which release a law is of.
+- Of both, for any program that is handed to a start: the second list below, `own_only`, `first_rules_open`, `first_install` and
+  `first_install_ready` among them. Up to v0.10 "the program" there is the one that was built, so they say that the
+  application's table goes in force, that a foreign one is a draft and that every Need is asked.
+- Of `p.given` alone: the first list below. It waits for the code that takes no table from a program: until then no line of code
+  is of these laws, and code that takes the application's tables does the contrary of `platform_only`. The code may take the
+  Needs of `p.given` before its tables: `others_need_never_refuses` and `others_need_waits` are then of it already.
+- Up to v0.10 alone: the last heading.
+
+Laws of `p.given`, `p` any program. "Installed" is `Ever`: some decision was ever made.
+- `platform_only`: whatever the state, what a start changes in force had no decision, and it gets the table that a module of the
+  platform has for a resource which it declares. The converse: `platform_opens` (installed, each new resource of one gets
+  it) and `platform_install` (each resource of one does, and every other is closed with no decision).
 - `others_write_none`: where no module of the platform has a table for its own resource, a start writes no decision, not a
   draft. `bare_writes_none`: a program with no table writes none at all, in any state.
 - `seed_away` (installed): with the tables taken out of its program an application keeps what it has in force.
-- `first_install_ready`, `platform_need_refuses`: a first install that is accepted meets every Need of the platform's
+- `starts`: with the Needs of the platform's handlers met and its owners accepted by core, a start is accepted.
+  `platform_ready`, `platform_need_refuses`: a first install that is accepted meets every Need of the platform's
   handlers, and one unmet refuses it. `others_need_never_refuses`: the Needs of any other handler change no start.
-  `others_need_waits`: such a handler is refused over any run, until an owner puts a table in force that lets it in.
+  `others_need_waits` (with owners, of a resource that the program serves): such a handler is refused over any run, until an
+  owner puts a table in force that lets it in.
 - `handover_core_alone`: new owners get core's own tables, whatever the program has in their place.
-- `way_back` (installed): a program of before, started after this release, opens nothing that this one served.
-  `way_back_exactly`: when it does. The first install of this release declared no owner and had no table of a platform's
-  module, so it made no decision, and to the program of before the database is one that nobody installed.
+- `way_back` (installed): a program of before, started after this release, opens nothing that this one served, of the resources
+  that are not core's. `way_back_after_install`: after a first install of this release it does when that one declared no owner
+  and had no table of a platform's module, and only then. Two more ways that open: `way_back_core` (a new set of owners: the
+  program's own table of a resource of core) and `way_back_emptied` (no owner, and every decision deleted and purged).
 
 Laws of a start of any program handed to it, so of `p.given` too. "With owners" is `Owned`: a set of owners was declared.
+- `own_only`: whatever the state, what a start changes in force had no decision, and it gets the application's table or, when
+  that has none, the declaring module's; of an installed application it is a new resource. The converse: `first_rules_open`
+  (installed, each new resource gets it) and `first_install` (each resource does, and one with a foreign table alone gets a
+  draft). `first_install_ready`: an accepted first install meets every Need in the program.
 - `nothing_moves` (installed): over a start, hand-overs included, every resource in `known` and every one with a decision
   keeps the table in force it had, and a live decision is untouched.
 - `once`, `once_served` (with owners): a resource a start has served is never moved again but by a change of its own
@@ -88,8 +104,9 @@ Laws of a start of any program handed to it, so of `p.given` too. "With owners" 
   owners does; core's part moves as `Kinds.declare_once` says.
 Witnesses: `module_added` (the whole life: installed, module added, its Need met, the rule changed later is a draft),
 `given_at_install`, `plugin_starts_closed`, `gained_resource_opens`, `trap_stays_closed`, `need_of_another_waits` (the Needs
-asked after the commit), `handover_replaces_the_applications`.
-Limits, proved: `way_back_installs`, `old_leaves_no_trace` with `unseen_module_opens` and `older_alone_served_opens`,
+asked after the commit), `handover_replaces_the_applications`, `program_judges_no_owner`.
+Limits, proved: `way_back_installs`, `way_back_core`, `way_back_emptied`,
+`old_leaves_no_trace` with `unseen_module_opens` and `older_alone_served_opens`,
 `renamed_resource_opens`, `no_owner_no_decision_installs`.
 Controls, each the same run under the design and under the form without one part: `application_table_opens` (the program
 handed over as it was built), `trusted_module_opens` (a module the platform's by its own word), `need_locks` and
@@ -100,7 +117,7 @@ handed over as it was built), `trusted_module_opens` (a module the platform's by
 the commit), `first_install_locks`, `upgrade_with_module_locks` and `leftovers_lock` (only those on a new resource),
 `rename_of_known_alone_locks`, `stale_read_reopens`.
 
-Up to v0.10, under a heading of their own: `app_table_repairs`, `app_table_meant`, `module_over_app_opens`,
+Up to v0.10 alone, under a heading of their own: `app_table_repairs`, `app_table_meant`, `module_over_app_opens`,
 `foreign_at_install`, `foreign_need_refused`, `foreign_draft_waits`, `foreign_table_opens`, `upgrade_same`,
 `upgrade_run_same`.
 
@@ -143,13 +160,19 @@ The world the implementation must make true.
    Need on a resource that is known, or that had a table in force, is asked after the commit, as before: a module's draft
    stays. An owner can activate that draft from the release still running only when the table names no handler which that
    release has not.
-6. One module declares a resource. Whether a module is the platform's is told by a type that nothing outside the platform can
+6. One module declares a resource, and the resource is the module's own: its type is the one that the module brings. An
+   application that puts a type of its own under the name would get the module's table for it, so it is refused. The one type
+   that an application may extend is the person of the module of identity, and there the module's Hook runs first, whatever the
+   application's type says. Whether a module is the platform's is told by a type that nothing outside the platform can
    name, and never by a name or by a word of the module (`trusted_module_opens`); so for the handler of a Need, which is of the
    module that brings it. A module of the platform gives whole tables, for the resources it declares, and no rows for a table
-   of another.
+   of another, and its flows call its own resources alone. A table that names a flow is saved with the id of the live flow that
+   has the name, whoever made it, and nothing here proves that it is the module's: the start checks that it is, or says that it
+   is not.
 7. A decision is made only for a resource the program serves; so a decision outside `known` is the older release's.
 8. The first table of a resource of core, by a first install and by a hand-over, is core's own (`handover_core_alone`). One
-   that a program up to v0.10 had put in its place is in force until then, and is replaced: the owner is told before.
+   that a program up to v0.10 had put in its place is in force until then, and is replaced: the owner is told before. On the way
+   back a new set of owners does the contrary (`way_back_core`): who goes back declares none.
 9. An unmet Need of a handler that is not the platform's stops nothing: no start, no check before a deploy and no activation of
    an owner. Each of them says it, and the handler's own write is asked of the table in force like any other.
 10. What else a start judges by tables (the owners' accounts, first records) reads core's and those of the platform's modules,
@@ -173,14 +196,14 @@ structure Mod (R T : Type) where
   decl : List R
   seed : R → Option T := fun _ => none
   /-- It is one of the platform's own, by its type: no name it is given makes it one. -/
-  plat : Bool := true
+  plat : Bool
 
 /-- A handler's Need: a resource, and whether a table admits what the handler does there (any function). -/
 structure Need (R T : Type) where
   res : R
   adm : T → Bool
   /-- The handler is one of a module of the platform. -/
-  plat : Bool := true
+  plat : Bool
 
 /-- What one build of the application brings. `seedFor` and `jd` are core's (`Kinds.dstep`). -/
 structure Prog (R T : Type) where
@@ -460,12 +483,13 @@ theorem nothing_moves (p : Prog R T) (A I N : List Nat) (s s' : St R T) (he : Ev
   obtain ⟨h1, h2⟩ := not_new_keeps he h hn
   exact ⟨h2, fun x hx hl => h1.trans (draft_live p s r x hx hl)⟩
 
-/-- `own_only` of any program that is handed to a start. Whatever the state, a first install included: a resource whose
-table in force a start changes had no decision, live or deleted, and what is in force after it is the application's table
-for it or, when the application has none, that of the module that declares it. So a foreign table is never put in force by
-a start. In an installed application the resource is a module's, and `known` was there and lacked it. `r` is no resource
-of core: that a module's whole table for one of those does not go in force is World 8, which nothing here proves. -/
-theorem own_only_any (p : Prog R T) (A I N : List Nat) (s s' : St R T) (h : start (form b) p A I N s = some s') (r : R)
+/-- Of any program that is handed to a start (of `p.given` it says `platform_only`). Whatever the state, a first install
+included: a resource whose table in force a start changes had no decision, live or deleted, and what is in force after it
+is the application's table for it or, when the application has none, that of the module that declares it. So a foreign
+table is never put in force by a start. In an installed application the resource is a module's, and `known` was there and
+lacked it. `r` is no resource of core: that a module's whole table for one of those does not go in force is World 8, which
+nothing here proves. -/
+theorem own_only (p : Prog R T) (A I N : List Nat) (s s' : St R T) (h : start (form b) p A I N s = some s') (r : R)
     (hc : s'.inForce r ≠ s.inForce r) :
     s.dec r = none ∧
     (∃ t, s'.inForce r = some t ∧
@@ -484,19 +508,19 @@ theorem own_only_any (p : Prog R T) (A I N : List Nat) (s s' : St R T) (h : star
       · exact absurd (not_new_keeps he h hn).2 hc
     · exact ⟨not_ever_dec he r, ⟨t, hi, ownTab_iff.1 (plan_install he r ▸ hp)⟩, fun h => absurd h he⟩
 
-/-- `first_rules_open` of any program that is handed to a start: an accepted start puts the program's table of each new
+/-- Of any program that is handed to a start: an accepted start puts the program's table of each new
 resource in force, the application's when it has one. -/
-theorem first_rules_open_any (p : Prog R T) (A I N : List Nat) (s s' : St R T) (he : Ever s)
+theorem first_rules_open (p : Prog R T) (A I N : List Nat) (s s' : St R T) (he : Ever s)
     (h : start (form b) p A I N s = some s') (r : R) (hn : New b p s r) (t : T) (ht : p.ownTab r = some t) :
     s'.inForce r = some t := by
   have hd := (start_spec h).2.2.2 r
   rw [plan_new he hn, ht] at hd
   simp [St.inForce, hd]
 
-/-- `first_install` of any program that is handed to a start. After it each resource has in force the application's table,
+/-- Of any program that is handed to a start. After a first install each resource has in force the application's table,
 else the declaring module's, and nothing when neither gives one: a table that another module gives for it is then a draft
 (its decision is there, with nothing in force). All that is served is in `known`. -/
-theorem first_install_any (p : Prog R T) (A I N : List Nat) (s s' : St R T) (he : ¬ Ever s)
+theorem first_install (p : Prog R T) (A I N : List Nat) (s s' : St R T) (he : ¬ Ever s)
     (h : start (form b) p A I N s = some s') (r : R) :
     s'.inForce r = p.ownTab r ∧
     (p.ownTab r = none → p.seedTab r ≠ none → s'.dec r = some ⟨true, none⟩) ∧
@@ -512,14 +536,14 @@ theorem first_install_any (p : Prog R T) (A I N : List Nat) (s s' : St R T) (he 
   · rw [hn] at hd
     simpa [draft, h0, Option.isSome_iff_ne_none, hf] using hd
 
-/-- `first_install_ready` of any program that is handed to a start: a first install that is accepted meets every Need in
+/-- Of any program that is handed to a start: a first install that is accepted meets every Need in
 it, whatever `known` holds: a program that forgot one, or left it to a foreign table, is refused and leaves nothing, no
 owner declared. -/
-theorem first_install_ready_any (p : Prog R T) (A I N : List Nat) (s s' : St R T) (he : ¬ Ever s)
+theorem first_install_ready (p : Prog R T) (A I N : List Nat) (s s' : St R T) (he : ¬ Ever s)
     (h : start (form b) p A I N s = some s') (n : Need R T) (hn : n ∈ p.needs) :
     (s'.inForce n.res).any n.adm = true := by
   have h0 := not_ever_dec he n.res
-  rw [(first_install_any p A I N s s' he h n.res).1]
+  rw [(first_install p A I N s s' he h n.res).1]
   have := List.any_eq_false.1 (start_spec h).1 n hn
   simpa [St.inForce, h0, plan_install he, he] using this
 
@@ -821,7 +845,7 @@ theorem ready_after (p : Prog R T) (A I N : List Nat) (s s' : St R T) (he : Ever
       Bool.or_true, Option.bind_none, Option.isNone_none, Bool.true_and, Bool.not_eq_true', Bool.not_eq_false] at this
     cases ht : p.ownTab n.res with
     | none => simp [ht] at this
-    | some t => unfold Met; rw [first_rules_open_any p A I N s s' he h n.res hw t ht]; rwa [ht] at this
+    | some t => unfold Met; rw [first_rules_open p A I N s s' he h n.res hw t ht]; rwa [ht] at this
   · exact (hold n hw).2 (hm n hn hw)
 
 /-- Rule: "a refused start can be repaired". A Need on a resource that `known` lacks, any at a first install, with
@@ -856,7 +880,7 @@ theorem refused_then_repaired (p q : Prog R T) (A I N : List Nat) (s : St R T) (
 
 /-- Rule: "upgrade alone, then add the module". An older installation is started by a program `q` that serves none of the
 module's resources and seeds none; no decision of them exists. Then each is new to a program `p` that has the module, and
-`refused_then_repaired` and `first_rules_open` say the rest. -/
+`refused_then_repaired` and `platform_opens` say the rest. -/
 theorem upgraded_then_new (p q : Prog R T) (A I N : List Nat) (s s1 : St R T) (he : Ever s) (h0 : s.known = none)
     (h : start (form b) q A I N s = some s1) (r : R) (m : Mod R T) (hm : p.declarer r = some m)
     (hq : ∀ r' ∈ m.decl, r' ∉ q.served ∧ q.seedTab r' = none ∧ s.dec r' = none) : New b p s1 r := by
@@ -941,7 +965,8 @@ theorem old_leaves_no_trace (p : Prog R T) (s : St R T) (he : Ever s)
 
 The laws above are of a start and of any program that is handed to it. Up to v0.10 that is the program as it was built, tables
 of the application and of every module in it. From then on it is `p.given`: whatever a program holds, a start takes from it the
-tables that a module of the platform has for its own resources, core's own tables, and the Needs of the platform's handlers.
+tables that a module of the platform has for its own resources, core's own tables and core's judge of a new owner's account,
+and the Needs of the platform's handlers.
 Each law above holds of it, for it holds of every program. -/
 
 /-- The table that the platform's module has for `r`, a resource that it declares. -/
@@ -953,7 +978,8 @@ def Prog.given (p : Prog R T) : Prog R T :=
     app := fun _ => none
     mods := p.mods.map fun m => { m with seed := p.platTab }
     needs := p.needs.filter (·.plat)
-    seedFor := Kinds.ownedBy 1 }
+    seedFor := Kinds.ownedBy 1
+    jd := Kinds.jall }
 
 omit [Fintype R] in
 theorem platTab_iff {p : Prog R T} {r : R} {t : T} : p.platTab r = some t ↔
@@ -1004,41 +1030,41 @@ a start changes had no decision, live or deleted, and what is in force after it 
 has for a resource which it declares itself. No table of the application goes in force, and none of another module, for a
 resource of its own neither. In an installed application the resource is one that `known` lacked. `r` is no resource of core:
 `handover_core_alone` has those. -/
-theorem own_only (p : Prog R T) (A I N : List Nat) (s s' : St R T) (h : start (form b) p.given A I N s = some s') (r : R)
+theorem platform_only (p : Prog R T) (A I N : List Nat) (s s' : St R T) (h : start (form b) p.given A I N s = some s') (r : R)
     (hc : s'.inForce r ≠ s.inForce r) :
     s.dec r = none ∧
     (∃ m t, p.declarer r = some m ∧ m.plat = true ∧ m.seed r = some t ∧ s'.inForce r = some t) ∧
     (Ever s → ∃ K, s.known = some K ∧ r ∉ K) := by
-  obtain ⟨h1, ⟨t, ht, -⟩, h3⟩ := own_only_any p.given A I N s s' h r hc
+  obtain ⟨h1, ⟨t, ht, -⟩, h3⟩ := own_only p.given A I N s s' h r hc
   refine ⟨h1, ?_, fun he => let ⟨K, _, hK, hr, _⟩ := h3 he; ⟨K, hK, hr⟩⟩
   have hp : p.platTab r = some t := by
     by_cases he : Ever s
     · by_cases hn : New b p.given s r
       · cases hq : p.given.ownTab r with
-        | some u => rw [first_rules_open_any p.given A I N s s' he h r hn u hq] at ht; rw [← given_ownTab, hq, ht]
+        | some u => rw [first_rules_open p.given A I N s s' he h r hn u hq] at ht; rw [← given_ownTab, hq, ht]
         | none =>
           have hd := (start_spec h).2.2.2 r
           rw [plan_new he hn, hq] at hd
           exact absurd (draft_inForce p.given s r s'.ds s'.dec s'.known hd) hc
       · exact absurd (not_new_keeps he h hn).2 hc
-    · rw [← given_ownTab, ← (first_install_any p.given A I N s s' he h r).1, ht]
+    · rw [← given_ownTab, ← (first_install p.given A I N s s' he h r).1, ht]
   obtain ⟨m, hm, hx, hs⟩ := platTab_iff.1 hp
   exact ⟨m, t, hm, hx, hs, ht⟩
 
-/-- Rule: "in force at once" (the converse of `own_only`): an accepted start of an installed application puts the table of
+/-- Rule: "in force at once" (the converse of `platform_only`): an accepted start of an installed application puts the table of
 each new resource of a platform's module in force. -/
-theorem first_rules_open (p : Prog R T) (A I N : List Nat) (s s' : St R T) (he : Ever s)
+theorem platform_opens (p : Prog R T) (A I N : List Nat) (s s' : St R T) (he : Ever s)
     (h : start (form b) p.given A I N s = some s') (r : R) (hn : New b p s r) (m : Mod R T) (hm : p.declarer r = some m)
     (hp : m.plat = true) (t : T) (ht : m.seed r = some t) : s'.inForce r = some t :=
-  first_rules_open_any p.given A I N s s' he h r ((given_new p s r).2 hn) t
+  first_rules_open p.given A I N s s' he h r ((given_new p s r).2 hn) t
     ((given_ownTab p r).trans (platTab_iff.2 ⟨m, hm, hp, ht⟩))
 
 /-- Rule: "the first install too". After it each resource has in force the table of the platform's module that declares it, and
 every other resource nothing: it is closed, with no decision made for it. All that is served is in `known`. -/
-theorem first_install (p : Prog R T) (A I N : List Nat) (s s' : St R T) (he : ¬ Ever s)
+theorem platform_install (p : Prog R T) (A I N : List Nat) (s s' : St R T) (he : ¬ Ever s)
     (h : start (form b) p.given A I N s = some s') (r : R) :
     s'.inForce r = p.platTab r ∧ (p.platTab r = none → s'.dec r = none) ∧ ∃ K, s'.known = some K ∧ p.served ⊆ K := by
-  obtain ⟨h1, -, h3⟩ := first_install_any p.given A I N s s' he h r
+  obtain ⟨h1, -, h3⟩ := first_install p.given A I N s s' he h r
   rw [given_ownTab] at h1
   rw [given_served] at h3
   refine ⟨h1, fun hn => ?_, h3⟩
@@ -1049,9 +1075,9 @@ theorem first_install (p : Prog R T) (A I N : List Nat) (s s' : St R T) (he : ¬
 
 /-- A first install that is accepted meets every Need of the platform's handlers, whatever `known` holds: a module of the
 platform that forgot a table refuses it, and leaves nothing, no owner declared. -/
-theorem first_install_ready (p : Prog R T) (A I N : List Nat) (s s' : St R T) (he : ¬ Ever s)
+theorem platform_ready (p : Prog R T) (A I N : List Nat) (s s' : St R T) (he : ¬ Ever s)
     (h : start (form b) p.given A I N s = some s') (n : Need R T) (hn : n ∈ p.needs) (hp : n.plat = true) : Met s' n :=
-  first_install_ready_any p.given A I N s s' he h n (List.mem_filter.2 ⟨hn, hp⟩)
+  first_install_ready p.given A I N s s' he h n (List.mem_filter.2 ⟨hn, hp⟩)
 
 /-- Rule: "nothing of anybody else's is written". Where no module of the platform has a table of its own for `r`, a start makes
 no decision for it and changes none, not a draft, in any state, whatever tables the program holds. -/
@@ -1071,13 +1097,15 @@ theorem bare_writes_none (p : Prog R T) (hp : ∀ m ∈ p.mods, ∀ r, m.seed r 
     obtain ⟨m, hm, -, hs⟩ := platTab_iff.1 ht
     rw [hp m (declarer_spec hm).1 r] at hs; cases hs
 
-/-- Rule: "taking the tables out of a program moves nothing". Of an installed application: a start of the program `p` as it was
-built, with its tables, and one of any program `q` as this release takes it leave the same in force for every resource that
-is known or has a decision. -/
-theorem seed_away (p q : Prog R T) (A I N A' I' N' : List Nat) (s s1 s2 : St R T) (he : Ever s)
-    (h1 : start (form b) p A I N s = some s1) (h2 : start (form b) q.given A' I' N' s = some s2) (r : R)
-    (hr : (∃ K, s.known = some K ∧ r ∈ K) ∨ s.dec r ≠ none) : s1.inForce r = s2.inForce r :=
-  (nothing_moves p A I N s s1 he h1 r hr).1.trans (nothing_moves q.given A' I' N' s s2 he h2 r hr).1.symm
+/-- Rule: "taking the tables out of a program moves nothing". Of an installed application, for every resource that is known or
+has a decision: a start of any program `q`, as this release takes it, leaves in force what was, and that is what a start of the
+program `p` as it was built, with its tables, would leave. -/
+theorem seed_away (p q : Prog R T) (A I N : List Nat) (s s2 : St R T) (he : Ever s)
+    (h2 : start (form b) q.given A I N s = some s2) (r : R)
+    (hr : (∃ K, s.known = some K ∧ r ∈ K) ∨ s.dec r ≠ none) : s2.inForce r = s.inForce r ∧
+      ∀ A' I' N' s1, start (form b) p A' I' N' s = some s1 → s1.inForce r = s2.inForce r :=
+  have h := (nothing_moves q.given A I N s s2 he h2 r hr).1
+  ⟨h, fun A' I' N' s1 h1 => (nothing_moves p A' I' N' s s1 he h1 r hr).1.trans h.symm⟩
 
 /-- Core's own tables, at a hand-over: the program has no word in them. What new owners get is core's, also where a program of
 before had put a table in their place, which is lost there. -/
@@ -1087,6 +1115,20 @@ theorem handover_core_alone (p : Prog R T) (A I N : List Nat) (s s' : St R T)
   (handover_moves_core_only p.given A I N s s' h).2
 
 /-! ### A Need -/
+
+/-- Rule: "it starts". A start is accepted when core accepts its owners (`d`) and each Need of a platform's handler has a known
+resource in an installed application, or a table in force there, or one of this start that meets it. Nothing is asked of the
+Needs of anybody else, nor of what tables the program lacks. -/
+theorem starts (p : Prog R T) (A I N : List Nat) (s : St R T) (d : DS) (hd : declare p.given A I N s.ds = some d)
+    (hn : ∀ n ∈ p.needs, n.plat = true → (Ever s ∧ n.res ∈ s.known.getD ∅) ∨ s.inForce n.res ≠ none ∨
+      (plan (form b) p.given s n.res).any n.adm = true) : ∃ s', start (form b) p.given A I N s = some s' := by
+  have hf : fault (form b) p.given s = false := List.any_eq_false.2 fun n h => by
+    obtain ⟨h1, h2⟩ := List.mem_filter.1 h
+    rcases hn n h1 h2 with ⟨he, h⟩ | h | h
+    · simp [h, he]
+    · simp [Option.isNone_iff_eq_none, h]
+    · simp [h]
+  simp [start, startOn, hf, hd]
 
 /-- Rule: "the Need of another's handler refuses no start". With any such Needs added to a program each start does what it did,
 refusals included. -/
@@ -1154,20 +1196,23 @@ theorem need_locks (p : Prog R T) (n : Need R T) (hn : n ∈ p.needs) (hbad : (p
 /-! ### The way back -/
 
 /-- Rule: "the program of before opens nothing that this release served". The start of `p` as it was built, tables and all, on
-a database that a start of this release left installed leaves in force what was, for each resource which that one served. -/
+a database that a start of this release left installed leaves in force what was, for each resource which that one served. `r` is
+no resource of core: `way_back_core` has those. -/
 theorem way_back (p q : Prog R T) (A I N A' I' N' : List Nat) (s s1 s2 : St R T)
     (h1 : start (form b) q.given A I N s = some s1) (he1 : Ever s1) (h2 : start (form b) p A' I' N' s1 = some s2) (r : R)
     (hr : r ∈ q.served) : s2.inForce r = s1.inForce r :=
   (nothing_moves p A' I' N' s1 s2 he1 h2 r
     (Or.inl ⟨_, (start_spec h1).2.2.1, Finset.mem_union_right _ (by rwa [given_served])⟩)).1
 
-/-- When it does not hold, exactly: after a first install of this release that declared no owner and had no table of a
-platform's module. That start made no decision, so the one of before is a first install, and all its tables go in force. -/
-theorem way_back_exactly (p q : Prog R T) (A I N : List Nat) (s s1 : St R T) (he : ¬ Ever s) (hh : s.ds.hist = [])
+/-- What a first install of this release leaves to the way back, for resources that are not core's. Of a database in which no
+decision was made and no owner declared (`hh`), it leaves one that is not installed exactly when it declared no owner and had no
+table of a platform's module; then the start of before is a first install, and all its tables go in force. It is of the state
+right after: `way_back_emptied` comes there by another way. -/
+theorem way_back_after_install (p q : Prog R T) (A I N : List Nat) (s s1 : St R T) (he : ¬ Ever s) (hh : s.ds.hist = [])
     (h1 : start (form b) q.given A I N s = some s1) :
     (¬ Ever s1 ↔ A = [] ∧ ∀ r, q.platTab r = none) ∧
     (¬ Ever s1 → ∀ A' I' N' s2, start (form b) p A' I' N' s1 = some s2 → ∀ r, s2.inForce r = p.ownTab r) := by
-  refine ⟨?_, fun hn A' I' N' s2 h2 r => (first_install_any p A' I' N' s1 s2 hn h2 r).1⟩
+  refine ⟨?_, fun hn A' I' N' s2 h2 r => (first_install p A' I' N' s1 s2 hn h2 r).1⟩
   have hds := (start_spec h1).2.1
   constructor
   · intro hn
@@ -1177,7 +1222,7 @@ theorem way_back_exactly (p q : Prog R T) (A I N : List Nat) (s s1 : St R T) (he
       rcases Kinds.declare_once _ _ _ _ _ _ _ _ hds with ⟨hm, -⟩ | ⟨-, -, hf⟩
       · simp [hh] at hm
       · exact hn (Or.inl (by simp [hf]))
-    · have := (first_install q A I N s s1 he h1 r).1
+    · have := (platform_install q A I N s s1 he h1 r).1
       rw [← this]; simp [St.inForce, not_ever_dec hn r]
   · rintro ⟨rfl, hq⟩ hx
     have hs : s1.ds = s.ds := by simpa [declare] using hds.symm
@@ -1199,10 +1244,10 @@ def after (g : Cfg) (es : List E) (r : Fin 4) : Option (Option Nat) :=
 def fn (l : List (Fin 4 × Nat)) (r : Fin 4) : Option Nat := (l.find? fun x => x.1 = r).map (·.2)
 
 /-- The module, with the tables `l`. -/
-def identity (l : List (Fin 4 × Nat)) : Mod (Fin 4) Nat := { decl := [1, 2], seed := fn l }
+def identity (l : List (Fin 4 × Nat)) : Mod (Fin 4) Nat := { decl := [1, 2], seed := fn l, plat := true }
 /-- A module that declares `d`, with the tables `l`. -/
-def part (l : List (Fin 4 × Nat)) (d : List (Fin 4)) : Mod (Fin 4) Nat := { decl := d, seed := fn l }
-def other (l : List (Fin 4 × Nat)) : Mod (Fin 4) Nat := { decl := [3], seed := fn l }
+def part (l : List (Fin 4 × Nat)) (d : List (Fin 4)) : Mod (Fin 4) Nat := { decl := d, seed := fn l, plat := true }
+def other (l : List (Fin 4 × Nat)) : Mod (Fin 4) Nat := { decl := [3], seed := fn l, plat := true }
 
 /-- The application with its own table 10, the tables `app` for others' resources, and the modules `ms`. -/
 def prog (app : List (Fin 4 × Nat)) (ms : List (Mod (Fin 4) Nat)) : Prog (Fin 4) Nat :=
@@ -1215,7 +1260,7 @@ def v10 (p : Prog (Fin 4) Nat) : E := .start p [1] [1] []
 def was (p : Prog (Fin 4) Nat) : E := .old p [1] [1] []
 
 /-- The module's handler writes its users: a table that is not 0 admits it. -/
-def users : Need (Fin 4) Nat := { res := 1, adm := fun t => decide (t ≠ 0) }
+def users : Need (Fin 4) Nat := { res := 1, adm := fun t => decide (t ≠ 0), plat := true }
 
 /-- The whole life. Installed with no module; the module is added: both its tables are in force and its Need is met, and
 the application's own resource is closed, whatever table the program has for it; the module's table changed later is a
@@ -1370,7 +1415,7 @@ force up to v0.10. -/
 theorem gained_resource_opens :
     let e := [new (prog [] [part [(1, 11)] [1]])]
     let p := prog [] [identity [(1, 11), (2, 12)]]
-    let q := { p with needs := [{ res := 2, adm := fun t => decide (t ≠ 0) }] }
+    let q := { p with needs := [{ res := 2, adm := fun t => decide (t ≠ 0), plat := true }] }
     after design (e ++ [new p]) 2 = some (some 12) ∧ after design (e ++ [new q]) 2 = some (some 12) ∧
     after (form false) (e ++ [new p]) 2 = some none ∧ after (form false) (e ++ [new q]) 2 = none ∧
     after (form false) [new (prog [] []), new p] 2 = some (some 12) ∧
@@ -1419,7 +1464,7 @@ them 3. The name is known and has nothing in force, so its table is a draft and 
 the decision renamed too the table that was in force is in force. -/
 theorem rename_of_known_alone_locks :
     let p : Prog (Fin 4) Nat := { prog [] [part [(3, 11), (2, 12)] [3, 2]] with
-      needs := [{ res := 3, adm := fun t => decide (t ≠ 0) }] }
+      needs := [{ res := 3, adm := fun t => decide (t ≠ 0), plat := true }] }
     let go (d : Bool) (es : List E) := (run design (empty Kinds.twoP) [new (prog [] []), new good]).bind fun s =>
       (run design (s.rename d 1 3) es).map (·.inForce 3)
     go false [new p] = some none ∧ go false [new p, new p, new p] = some none ∧ go true [new p] = some (some 11) := by
@@ -1441,15 +1486,15 @@ where a table is in force, and on a resource that is known and was closed on pur
 the commit, so a module's draft is there. -/
 theorem need_of_another_waits :
     (∃ s, run design (empty Kinds.twoP) [was (prog [] []), new { prog [] [] with
-        needs := [{ res := 0, adm := fun t => decide (t = 99) }], app := fn [(0, 99)] }] = some s ∧ s.inForce 0 = some 10) ∧
+        needs := [{ res := 0, adm := fun t => decide (t = 99), plat := true }], app := fn [(0, 99)] }] = some s ∧ s.inForce 0 = some 10) ∧
     (∃ s, run design (empty Kinds.twoP) [new (prog [] [identity []]), new good] = some s ∧
       s.dec 1 = some ⟨true, none⟩) ∧
     let p := { prog [(0, 99)] [identity [(1, 11)]] with
-      needs := [users, { res := 0, adm := fun t => decide (t = 99) }], app := fn [(0, 99)] }
+      needs := [users, { res := 0, adm := fun t => decide (t = 99), plat := true }], app := fn [(0, 99)] }
     ∃ s, run design (empty Kinds.twoP) [new (prog [] []), new p] = some s ∧ Met s users ∧
       ¬ ∀ n ∈ p.needs, Met s n := by
   refine ⟨⟨_, rfl, by decide⟩, ⟨_, rfl, by decide⟩, _, rfl, by unfold Met; decide, fun h => ?_⟩
-  have := h { res := 0, adm := fun t => decide (t = 99) } (by simp)
+  have := h { res := 0, adm := fun t => decide (t = 99), plat := true } (by simp)
   revert this
   unfold Met
   decide
@@ -1493,7 +1538,7 @@ theorem plugin_starts_closed :
     met [new (plugin false), .api 3 ⟨true, some 7⟩, new (plugin false)] = some [true] ∧
     after design [all] 3 = none ∧ after design [new (prog [] []), all] 3 = none := by decide
 
-/-- The state in which the way back opens (`way_back_exactly`): a new application, no owner declared and no table of a
+/-- Where the way back opens after a first install (`way_back_after_install`): a new application, no owner declared and no table of a
 platform's module, started by this release and then by the program of before, which puts its own tables in force. With an owner
 declared at the first start, or with one table of a platform's module, it does not. -/
 theorem way_back_installs :
@@ -1505,6 +1550,34 @@ theorem way_back_installs :
     after design [new (q []), v10 p] 0 = some none ∧ after design [new (q []), v10 p] 1 = some none ∧
     after design [nobody (q [(2, 12)]).given, nobody p] 0 = some none ∧
     after design [nobody (q [(2, 12)]).given, v10 p] 1 = some none := by decide
+
+/-- A limit of `way_back`, a resource of core. With an owner declared and a table of a platform's module in force, the program of
+before moves nothing while the owners stay the same. With a set of owners that is new it puts its own table of core's resource
+(no yes asked for a rule that widens) in the place of core's (one yes). -/
+theorem way_back_core :
+    let q := prog [] [identity [(1, 11)]]
+    let p := { q with seedFor := Kinds.ownedBy 0 }
+    let yes (es : List E) := (run design (empty Kinds.twoP) es).bind fun s =>
+      s.ds.fs.head.map fun d => (d.mr.need .widens, d.mr.who)
+    yes [new q] = some (1, some [1]) ∧ yes [new q, v10 p] = some (1, some [1]) ∧
+    yes [new q, .start p [2] [2] []] = some (0, some [2]) := by decide
+
+/-- A limit of `way_back`, an application with no owner whose decisions were all deleted and purged: to the program of before it is
+one that nobody installed, though a platform's module had a table there. -/
+theorem way_back_emptied :
+    let q := prog [] [identity [(2, 12)]]
+    let p := prog [(1, 5)] [identity [(1, 11)]]
+    let nobody (p : Prog (Fin 4) Nat) : E := .start p [] [] []
+    let e : List E := [nobody q.given, .api 2 ⟨false, some 12⟩, .purge 2, nobody p]
+    after design e 0 = some (some 10) ∧ after design e 1 = some (some 5) := by decide
+
+/-- The word of a program on a new owner's account counts for nothing: core's judge has it. Up to v0.10 the program's tables could
+refuse the hand-over. -/
+theorem program_judges_no_owner :
+    let q := prog [] [identity [(1, 11)]]
+    let p := { q with jd := { Kinds.jall with adm := fun _ _ => false } }
+    after design [new q, .start p [2] [2] [2]] 1 = none ∧ after design [new q, .start p.given [2] [2] [2]] 1 = some (some 11) := by
+  decide
 
 /-- A hand-over puts core's own table back (one yes for a rule that widens) where a program up to v0.10 had put its own (none);
 a start with the owners of before does not. -/
