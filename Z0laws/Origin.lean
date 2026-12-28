@@ -782,48 +782,41 @@ theorem seq_through {A : Type} {f : A → St → Bool × St} (l : List A) (x : A
     · rename_i hy; rw [ite_eq_left hy]; exact ih _ ok
     · rename_i hy; exact absurd ok hy
 
-/-- Where the rows in force let an account make the write `w` only with a yes that stands (`hP`: `t` is any state, and the yes
-is one the rows find, wherever it is stored), and a request of that account with `w` in it is accepted after any run, then the
-yes that stood when `w` was asked was written by an accepted request: one before, or this one. -/
-theorem agent_needs_yes (P : Plat) (b : Build) (d : Nat) (es : List Ev) (s : St) (a : Nat) (w : Wr) (ws : List Wr)
+/-- Where the rows in force let an account make the write `w` only with a yes that stands (`hP`: in any state, and the yes is
+one the rows find, wherever it is stored), and a request of that account with `w` in it is accepted after any run, then a yes
+stood in the state `t` in which `w` was asked, after the writes of the request that come before it, and an accepted request
+had written it: one before, or this one, before `w`. -/
+theorem agent_needs_yes (P : Plat) (b : Build) (d : Nat) (es : List Ev) (s : St) (a : Nat) (w : Wr) (w1 w2 : List Wr)
     (hd : ∀ c w, ∀ x ∈ P.derive c w, ∀ v q, x.obj ≠ .vote v q) (hb : ∀ c A, ∀ x ∈ P.boot c A, ∀ v q, x.obj ≠ .vote v q)
     (hn : Named s) (hs : ∀ v q, s.ctl (.vote v q) ≠ some 1) (hP : ∀ t, P.may t a w = true → ∃ v q, Stands t v q)
-    (hw : w ∈ ws) (ok : (commit {} P b d (run {} P b d s es).1 (.req a ws)).1 = true) :
-    ∃ t v q a' ws', P.may t a w = true ∧ Stands t v q ∧ .req a' ws' ∈ (run {} P b d s es).2 ++ [.req a ws] ∧
+    (ok : (commit {} P b d (run {} P b d s es).1 (.req a (w1 ++ w :: w2))).1 = true) :
+    let t := (commit {} P b d (run {} P b d s es).1 (.req a w1)).2
+    P.may t a w = true ∧ ∃ v q a' ws', Stands t v q ∧ .req a' ws' ∈ (run {} P b d s es).2 ++ [.req a w1] ∧
       ⟨.vote v q, some 1⟩ ∈ ws' := by
-  obtain ⟨w1, w2, rfl⟩ := List.append_of_mem hw
+  intro t
   have ok' : (seq (fun x : Road × Wr => node {} P b d x.1 [] x.2) (w1.map (Road.edge a, ·) ++ (Road.edge a, w) ::
       w2.map (Road.edge a, ·)) (run {} P b d s es).1).1 = true := by
     by_contra hx
     simp [commit, tops, hx] at ok
   obtain ⟨h1, h2⟩ := seq_through _ _ _ _ ok'
-  have hc := tops_ctl P b d _ _ h1
-  have hnt := seq_keeps (I := Named) (f := fun x => node {} P b d x.1 [] x.2) (w1.map (Road.edge a, ·))
-    (fun x _ s' h => node_keeps put_named P b d _ _ _ s' h) _ (run_named P b d es s hn)
-  generalize seq (fun x : Road × Wr => node {} P b d x.1 [] x.2) (w1.map (Road.edge a, ·)) (run {} P b d s es).1 = r
-    at h1 h2 hc hnt
-  have hm : P.may r.2 a w = true := by
+  have ht : t = (seq (fun x : Road × Wr => node {} P b d x.1 [] x.2) (w1.map (Road.edge a, ·)) (run {} P b d s es).1).2 := by
+    simp [t, commit, tops, h1]
+  rw [← ht] at h2
+  have hm : P.may t a w = true := by
     cases d with
     | zero => simp [node] at h2
     | succ d => by_contra hx; simp [node, judge, hx] at h2
+  refine ⟨hm, ?_⟩
   obtain ⟨v, q, hy⟩ := hP _ hm
-  have hv := hy.control hnt
-  rw [hc, explained] at hv
-  simp only [List.foldl_map, Road.outside, ite_true] at hv
+  have hc : t.ctl = replay P d (run {} P b d s es).1.ctl [.req a w1] := by
+    have := commit_ctl P b d (run {} P b d s es).1 (.req a w1)
+    have h3 : (commit {} P b d (run {} P b d s es).1 (.req a w1)).1 = true := by simp [commit, tops, h1]
+    rw [h3] at this; exact this
+  have hv := hy.control (commit_named P b d _ _ (run_named P b d es s hn))
+  rw [hc, explained, replay, replay, ← List.foldl_append] at hv
   obtain ⟨a', ws', h3, h4⟩ := yes_written P d v q (fun c w x hx => hd c w x hx v q) (fun c A x hx => hb c A x hx v q)
-    ((run {} P b d s es).2 ++ [.req a w1]) s.ctl (hs v q) (by
-      simpa [replay, List.foldl_append, Cause.act] using hv)
-  rcases List.mem_append.1 h3 with h3 | h3
-  · exact ⟨r.2, v, q, a', ws', hm, hy, List.mem_append_left _ h3, h4⟩
-  · simp only [List.mem_singleton, Cause.req.injEq] at h3
-    obtain ⟨rfl, rfl⟩ := h3
-    exact ⟨r.2, v, q, a', _, hm, hy, List.mem_append_right _ List.mem_cons_self, List.mem_append_left _ h4⟩
-
-/-! ## Witnesses and controls
-
-Objects: `rule 5` the owners' row, `rule 7` a table of the application's resource, `rule 6` a flow, `rule 8` a control object
-with a version (`rule 81`) and a record of the application (`record 2`) that go with it, `rule 9` the table of a resource of
-module 1; accounts from 100 on are agents. -/
+    _ s.ctl (hs v q) hv
+  exact ⟨v, q, a', ws', hy, h3, h4⟩
 
 /-- A platform. A start writes the owners' row, and a client once. An activation of the flow starts its schedule (`rule 60`),
 its end leaves a task that names the latest run (`record 80`). New owners cancel (9) the open (7) request 5 about a control
@@ -909,14 +902,15 @@ theorem s0_named : Named s0 := ⟨fun _ _ h => absurd rfl h, fun _ h => absurd r
 
 /-- The hypotheses of `agent_needs_yes`, and so of `vote_from_outside`, hold together, of a run after which the agent's request
 goes through. -/
-example : ∃ t v q a' ws', P0.may t 100 rule7 = true ∧ Stands t v q ∧
-    .req a' ws' ∈ (run {} P0 {} 4 s0 [.req 1 [⟨.ask true 5, some 7⟩], .req 1 [⟨.vote 1 5, some 1⟩]]).2 ++ [.req 100 [rec1, rule7]] ∧
-    ⟨.vote v q, some 1⟩ ∈ ws' :=
-  agent_needs_yes P0 {} 4 _ s0 100 rule7 [rec1, rule7] P0_never_votes.1 P0_never_votes.2 s0_named (fun _ _ => by simp [s0])
+example :
+    let r := run {} P0 {} 4 s0 [.req 1 [⟨.ask true 5, some 7⟩], .req 1 [⟨.vote 1 5, some 1⟩]]
+    let t := (commit {} P0 {} 4 r.1 (.req 100 [rec1])).2
+    P0.may t 100 rule7 = true ∧ ∃ v q a' ws', Stands t v q ∧ .req a' ws' ∈ r.2 ++ [.req 100 [rec1]] ∧ ⟨.vote v q, some 1⟩ ∈ ws' :=
+  agent_needs_yes P0 {} 4 _ s0 100 rule7 [rec1] [] P0_never_votes.1 P0_never_votes.2 s0_named (fun _ _ => by simp [s0])
     (fun t h => by
       have h : t.ctl (.ask true 5) = some 7 ∧ (t.ctl (.vote 1 5) = some 1 ∨ t.data (.vote 1 5) = some 1) := by
         simpa [P0, rule7, isCtl] using h
-      exact ⟨1, 5, by simp [h.1], h.2⟩) (by simp) (by decide)
+      exact ⟨1, 5, by simp [h.1], h.2⟩) (by decide)
 
 /-- `listed_adds_own` on a module that has a table. -/
 example : replay P0 4 s0.ctl [.start 1 [1]] (.rule 7) = replay P0 4 s0.ctl [.start 1 []] (.rule 7) :=
