@@ -152,6 +152,9 @@ Laws:
   `Read`: over an edge of a resource to itself it goes through deleted records too. The caller's view of it is then the
   whole list, the deleted records with it, which a list shows to whoever asks for them and may read the live ones: the rows
   cannot tell the two apart. So a path is told where that list is whole (no law here).
+  A read whose test holds the writer of a record against a list of people read from other records is told where BOTH reads are
+  (`told_through_a_told_list`; control `untold_people_tell`: the list is asked by itself, for the read around it does not see
+  that it is not told). And a count of VOTES with such a test gives no word at all (`votes_of_a_group_no_word`).
   Witnesses `department_keeps_the_word` (the count of a member's own departments, the directory closed to them),
   `told_by_a_literal`. Controls, each two worlds with one list and two answers, and a looser rule that calls the read told:
   `empty_known_field_tells`, `deny_row_left_out_tells`, `null_test_on_absence_tells`, `masked_field_tells`,
@@ -2018,6 +2021,26 @@ theorem told_read_agrees (rows : Snap F V → List (Rec F V)) (R : Req F V → R
     (When.fact (fun q σ _ r => f q r ((R q r).answer σ (rows σ))) t).Agree x y :=
   fun h => by simp only [← hR, told_read_same (ht h) hl hl' hv, hf]
 
+/-- Rule: "a count that tests who wrote a record against a list of people is told where both reads are". `P` reads the list (the
+members of a group), `R p` the records, its tests made of what `P` gave, `none` too. Two worlds whose lists of BOTH look the
+same to the caller give one answer. Whether `R p` is told is asked of the rows, and is one answer for every `p`
+(`told_of_the_fields`); that `P` is told is asked beside it (`untold_people_tell`). -/
+theorem told_through_a_told_list {P : Read F V} {R : Option (List (Rec F V)) → Read F V} {full full' : List F}
+    {list list' : Scope F V} {mask mask' : F → Scope F V} (hP : P.told full list mask = true)
+    (hR : ∀ p, (R p).told full' list' mask' = true) {σ σ' : Snap F V} {m m' l l' : List (Rec F V)} (hm : Full full m)
+    (hm' : Full full m') (hl : Full full' l) (hl' : Full full' l') (hvm : seen list mask σ m = seen list mask σ' m')
+    (hvl : seen list' mask' σ l = seen list' mask' σ' l') :
+    (R (P.answer σ m)).answer σ l = (R (P.answer σ' m')).answer σ' l' := by
+  rw [told_read_same hP hm hm' hvm]
+  exact told_read_same (hR _) hl hl' hvl
+
+omit [DecidableEq V] in
+/-- Whether a read is told does not hang on the values that a test of it compares with: only on the fields it reads. -/
+theorem told_of_the_fields (known : List (F × V)) (present cols reads : List F)
+    (val val' : Option (Snap F V) → Rec F V → Option Bool) (full : List F) (list : Scope F V) (mask : F → Scope F V) :
+    Read.told ⟨known, present, .test ⟨reads, false, val⟩, cols⟩ full list mask =
+      Read.told ⟨known, present, .test ⟨reads, false, val'⟩, cols⟩ full list mask := rfl
+
 end OwnReads
 
 end Waits
@@ -2220,6 +2243,37 @@ theorem asker_as_voter_lies :
 theorem other_vote_field_no_word :
     ¬ Waits [everyone, ⟨false, lacks fun x => if x.approve then none else some false⟩] uncited voted σ0 1 (delReq 2 rw1) := by
   decide
+
+/-- "A yes by one of the group", `none` where the group is not told to who asks. -/
+def byGroup (g : Option (List ℕ)) (x : Vote) : Option Bool :=
+  if x.approve && !x.author then g.map fun l => decide (x.voter ∈ l) else some false
+
+/-- The row that wants one yes of a group read from records. The group is not told, so the test of who voted is unknown on a
+vote that nobody has given: no word, whoever is in the group, though the vote of a member does pass. Control (such a vote is
+taken to count, as the vote of a stranger is where no list is asked): the asker is the one member. The word is given, and
+no votes of others pass. -/
+theorem votes_of_a_group_no_word :
+    let T (c : Vote → Option Bool) : List (Row ℕ ℕ) := [everyone, ⟨false, lacks c⟩]
+    ¬ Waits (T (byGroup none)) uncited voted σ0 1 (delReq 2 rw1) ∧
+      accepts (tableRule (T (byGroup (some [2, 3]))) voted (delReq 2 rw1) σ0) 1 (delReq 2 rw1) ∧
+      Waits (T good) uncited voted σ0 1 (delReq 2 rw1) ∧
+      ∀ l : List Vote, (∀ x ∈ l, x.voter = 2 → x.author = true) →
+        ¬ accepts (tableRule (T (byGroup (some [2]))) (some l) (delReq 2 rw1) σ0) 1 (delReq 2 rw1) := by
+  refine ⟨by decide, by decide, by decide, fun l hl h => ?_⟩
+  have := (accepts_scope.1 h).1 rw1 rfl
+  rw [holds_spec] at this
+  have := this.2 ⟨false, lacks (byGroup (some [2]))⟩ (by simp) rfl
+  have h0 : meeting (byGroup (some [2])) l = 0 := by
+    unfold meeting
+    rw [List.length_eq_zero_iff, List.filter_eq_nil_iff]
+    intro x hx
+    by_cases hv : x.voter = 2
+    · simp [byGroup, hl x hx hv]
+    · simp [byGroup, hv]
+  have hall : l.all (fun x => (byGroup (some [2]) x).isSome) = true := by
+    simp only [List.all_eq_true]; intro x _; unfold byGroup; split_ifs <;> rfl
+  simp only [lacks, When.ev, VTest.val, Option.bind_some, hall, h0, ite_true, Option.isNone_some] at this
+  exact absurd this (by decide)
 
 /-! ### What the word tells -/
 
@@ -2651,5 +2705,22 @@ theorem bare_own_count_tells :
     Leaks required list showAll (count R) σ0 σ0 [] [member 2 1 (some 1)] ∧ R.told required list showAll = false ∧
       R.told required ownList showAll = true ∧ count R σ0 [member 2 1] = count R σ0 [member 2 1, member 7 1] :=
   ⟨⟨by decide, by decide, seen_eq (by decide), by decide⟩, by decide, by decide, by decide⟩
+
+/-- The people of team 1, and the records (each with its writer, 6) that one of `p` wrote. -/
+def ofTeam : Read ℕ ℕ := { known := [(1, 1)], rest := always true, cols := [0] }
+def writtenBy (p : Option (List (Rec ℕ ℕ))) : Read ℕ ℕ :=
+  { known := [], rest := .test ⟨[6], false, fun _ r => p.bind fun l => (r 6).map fun x => decide (x ∈ l.filterMap (· 0))⟩ }
+
+/-- Witness and control of `told_through_a_told_list`: everybody may list the records. Where they may list the team, both reads
+are told. Where people see their own memberships alone, the read of the records is told still, for every team, and the read of
+the team is not: 3 is in the team or is not, all that the caller (2) sees is the same, and the count says which. -/
+theorem untold_people_tell :
+    (∀ p, (writtenBy p).told [] open_ showAll = true) ∧ ofTeam.told required open_ showAll = true ∧
+      ofTeam.told required ownList showAll = false ∧
+      seen ownList showAll σ0 [member 3 1] = seen ownList showAll σ0 [member 3 5] ∧
+      (let r : Rec ℕ ℕ := fun f => if f = 6 then some 3 else none
+       count (writtenBy (ofTeam.answer σ0 [member 3 1])) σ0 [r] = some 1 ∧
+         count (writtenBy (ofTeam.answer σ0 [member 3 5])) σ0 [r] = some 0) :=
+  ⟨fun _ => rfl, by decide, by decide, seen_eq (by decide), by decide, by decide⟩
 
 end Z0Laws.Controls

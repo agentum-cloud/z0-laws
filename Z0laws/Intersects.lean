@@ -45,6 +45,15 @@ Laws.
   positive exactly when a row of the key has an id in the set, anywhere in its chain. `agg_row_fires` and
   `approval_row_fires`: such a row fires (never FALSE); for an approval the maker counts as well as every agent of its
   chain. `null_chain_closes`: a row of the key with no chain makes the count NULL: the deny fires.
+* A stamp and a list of references (`stampIn`: `created_by in {"ref": "$input.people"}`; `refIn`: an edge in a list of
+  `created_by`; and `not_in`). A stamp names a record when its text in lower case is an id (`canon`). `stampIn_spec`,
+  `refIn_spec`: TRUE, FALSE and NULL. `stamp_in_judge`, `ref_in_judge`: the judge and the SQL that `Cond3` compiles give that
+  value, for EVERY way to read a stamp that gives the id where it names one and no record's id where it does not (`Reads`:
+  `reads_low`, `reads_of_lower`, `reads_orNil`), so Go and PostgreSQL may read by two functions; in the `where` of a count
+  `stamp_count_alike`, and in a table and its list `Cond3.list_is_get`. `names_no_member`, `no_id_in_no_list`,
+  `empty_stamp`: who is outside of a list, and an empty stamp. `bare_column_exact_iff`: the column compared as it is, which an
+  index serves, is wrong for an id written with a capital and for nothing else. `old_answers_stay`, `only_this_is_new`: what
+  the save takes more, and that no answer of before moves.
 Non-vacuity: `witness` (TRUE, FALSE and NULL each reached, both sides), `four_eyes_admits_other` (an approver sharing
 no id with the writers passes), `direct_row_login` (a direct login passes), `approval_rows_witness` (the four tests of
 the approval rows and a quiet case for each).
@@ -63,6 +72,11 @@ Controls (each a weaker model that must fail):
   alone let one agent count twice (one order each); the row on both refuses both orders.
 * `direct_differs_off_polarity`: in a deny row that names it positively, the row and the built-in differ (a request
   with no actor: the built-in is NULL and fires, the row is FALSE): the polarity hypothesis is needed.
+
+* Of a stamp in a list: `bare_column_misses_capitals`; `cast_of_a_stamp_fails` (`created_by::uuid`: one name fails the
+  statement); `dropped_stamp_quiets` (the names left out of the list, which is then empty); `ways_round_differ` (an empty
+  stamp makes a count not computable, and is not there in a list); `lower_everywhere_changes`. Witnesses `stamp_witness`, `stamp_judge_met`,
+  `one_yes_of_the_group`.
 
 What these laws do NOT say: the parsing and save check of `{"set":…}` and `intersects` (a type error is refused at
 save); `has`/`lacks` (unchanged, Cond3); that the Go is this model (the Go tests below); who may approve (rows of the
@@ -83,6 +97,12 @@ The world the Go must make true (each a Go test):
   parameter, NULL when Go's set is NULL; a set with a field emits the `CASE` guard above.
 * A chain field reads in SQL as `string_to_array(col, E'\x1e')` and in Go as `model.ViaIDs`: NULL to NULL, `''` to the
   empty set, never a NULL element.
+* A stamp against ids (each a test): the ids are cast to text (`user_id::text`, which PostgreSQL writes in lower case) and the
+  stamp is read by `lower`, never cast to `uuid`; a list of stamps asked first and sent back as `uuid` parameters has the nil
+  id in the place of a text that is no id, and keeps that place; every id compared is a record's, so it is not the nil id; an
+  id is 8-4-4-4-12 digits (`isId`), and not the other forms that PostgreSQL reads as a `uuid`; `lower` in the locale of the
+  database makes `a` to `f` of `A` to `F` and of nothing else; a stamp is read so against ids alone, and as it is
+  everywhere else (`$actor.id`, `$actor.via`, a text).
 * PostgreSQL 18: `&&` is strict and skips NULL elements; `ARRAY[…] || NULL::text[]` is the left side;
   `array_position(a, NULL)` finds a NULL element (assumed here, read off `pgOv`, `bare`, `SEl.null`).
 * A token kind is set by a verifier only, and `As`, `AsHandler`, `AsHandlerFor`, a replayed Principal and a run never
@@ -748,5 +768,437 @@ theorem by_actor_counts_two :
     denyRow ([⟨5, some []⟩] : List (CRow String)) 5 me2 = some false := by
   decide +kernel
 
+
+/-! ## A stamp and a list of references
+
+`created_by in {"ref": "$input.people"}`, `people` the `values` of an edge to a user; and the other way round, an edge in a
+list of `created_by`. A stamp (`created_by`, `updated_by`) is a text: the id of a person, of a flow, or the name that an
+outside issuer gave. An edge is an id. -/
+
+section Stamp
+
+abbrev Txt := List Char
+
+/-- The text of an id as a record holds it and as PostgreSQL writes a `uuid`: 8-4-4-4-12 digits, in lower case. -/
+def isId (s : Txt) : Bool :=
+  s.length == 36 && s.zipIdx.all fun p =>
+    if p.2 ∈ [8, 13, 18, 23] then p.1 == '-' else decide (p.1 ∈ "0123456789abcdef".toList)
+
+def low (s : Txt) : Txt := s.map Char.toLower
+
+/-- The id that a stamp names: the text in lower case when that is an id, else none (Go's `CanonicalID`). -/
+def canon (s : Txt) : Option Txt := if isId (low s) then some (low s) else none
+
+/-- The nil id, which no record has. -/
+def nilId : Txt := "00000000-0000-0000-0000-000000000000".toList
+
+/-- An id that a record can have. -/
+def Real (u : Txt) : Prop := isId u = true ∧ u ≠ nilId
+
+/-- `a in L`, three-valued, for any test `p` of a value with a member. `L = none` is a list that is not computed: NULL. An
+empty `a` is FALSE in the empty list and else NULL, as `Cond3.inL_spec` has it for every field. -/
+def inBy {β γ : Type} (p : β → γ → Bool) (a : Option β) (L : Option (List γ)) : Option Bool :=
+  L.bind fun l => match a with
+    | some x => some (l.any (p x))
+    | none => if l.isEmpty then some false else none
+
+/-- What `stamp in people` means: the stamp names a member of the list. -/
+def stampIn (s : Option Txt) (L : Option (List Txt)) : Option Bool := inBy (fun x u => decide (canon x = some u)) s L
+
+/-- What `edge in stamps` means: a member of the list names the record of the edge. -/
+def refIn (u : Option Txt) (S : Option (List Txt)) : Option Bool := inBy (fun u x => decide (canon x = some u)) u S
+
+/-- A way `ρ` to read a stamp before it is compared, as an equal text, with an id: it gives the id where the stamp names it,
+and never the id of a record where it does not. -/
+def Reads (ρ : Txt → Txt) : Prop := ∀ x u, Real u → (ρ x = u ↔ canon x = some u)
+
+/-- The stamp as Go reads `$actor.id` against an edge: its id, or the nil id. -/
+def orNil (x : Txt) : Txt := (canon x).getD nilId
+
+theorem reads_low : Reads low := by
+  intro x u hu
+  unfold canon
+  split_ifs with h
+  · simp
+  · simp only [reduceCtorEq, iff_false]
+    rintro rfl; exact h hu.1
+
+/-- `lower` of PostgreSQL, in any locale: all that is asked of it is that it is Go's where one of the two gives an id (`A` to
+`F` become `a` to `f`, and no other letter becomes one of them). -/
+theorem reads_of_lower {lower : Txt → Txt} (h : ∀ x, isId (lower x) = true ∨ isId (low x) = true → lower x = low x) :
+    Reads lower := by
+  intro x u hu
+  rw [← reads_low x u hu]
+  constructor
+  · rintro rfl; exact (h x (.inl hu.1)).symm
+  · intro e; rw [h x (.inr (by rw [e]; exact hu.1)), e]
+
+theorem reads_orNil : Reads orNil := by
+  intro x u hu
+  unfold orNil
+  rcases canon x with _ | v
+  · exact ⟨fun e => absurd e.symm hu.2, fun e => absurd e (by simp)⟩
+  · exact ⟨fun e => congrArg some e, fun e => Option.some.inj e⟩
+
+theorem inBy_congr {β γ : Type} {p q : β → γ → Bool} {a : Option β} {L : Option (List γ)}
+    (h : ∀ x, a = some x → ∀ l, L = some l → ∀ y ∈ l, p x y = q x y) : inBy p a L = inBy q a L := by
+  rcases L with _ | l
+  · rfl
+  rcases a with _ | x
+  · rfl
+  simp only [inBy, Option.bind_some, Option.some.injEq]
+  refine Bool.eq_iff_iff.2 ?_
+  simp only [List.any_eq_true]
+  exact ⟨fun ⟨y, hy, e⟩ => ⟨y, hy, (h x rfl l rfl y hy) ▸ e⟩, fun ⟨y, hy, e⟩ => ⟨y, hy, (h x rfl l rfl y hy).symm ▸ e⟩⟩
+
+/-- Every way to read gives `stampIn`. -/
+theorem stampIn_read {ρ : Txt → Txt} (hρ : Reads ρ) (s : Option Txt) {L : Option (List Txt)}
+    (hL : ∀ l, L = some l → ∀ u ∈ l, Real u) : inBy (fun x u => decide (ρ x = u)) s L = stampIn s L :=
+  inBy_congr fun x _ l hl u hu => by simp [hρ x u (hL l hl u hu)]
+
+/-- And `refIn`, the stamps of the list read so, EACH of them: a text that is no id keeps its place in the list. -/
+theorem refIn_read {ρ : Txt → Txt} (hρ : Reads ρ) {u : Option Txt} (hu : ∀ v, u = some v → Real v)
+    (S : Option (List Txt)) : inBy (fun u v => decide (u = v)) u (S.map (·.map ρ)) = refIn u S := by
+  rcases S with _ | l
+  · rfl
+  rcases u with _ | v
+  · simp [inBy, refIn]
+  · simp only [inBy, refIn, Option.map_some, Option.bind_some, List.any_map, Option.some.injEq]
+    congr 1; funext x
+    simp [← hρ x v (hu v rfl), eq_comm]
+
+/-- **stampIn_spec.** TRUE: the stamp names a member. FALSE: the list is known and it names none, or both are empty. NULL: the
+list is not computed, or the stamp is empty and the list is not. `not_in` is the negation. -/
+theorem stampIn_spec (s : Option Txt) (L : Option (List Txt)) :
+    (stampIn s L = some true ↔ ∃ x l u, s = some x ∧ L = some l ∧ canon x = some u ∧ u ∈ l) ∧
+    (stampIn s L = none ↔ L = none ∨ s = none ∧ L ≠ some []) := by
+  rcases L with _ | l <;> rcases s with _ | x
+  · simp [stampIn, inBy]
+  · simp [stampIn, inBy]
+  · rcases l with _ | ⟨a, l⟩ <;> simp [stampIn, inBy]
+  · refine ⟨?_, by simp [stampIn, inBy]⟩
+    simp only [stampIn, inBy, Option.bind_some, Option.some.injEq, List.any_eq_true, decide_eq_true_eq]
+    constructor
+    · rintro ⟨u, hu, e⟩; exact ⟨x, l, u, rfl, rfl, e, hu⟩
+    · rintro ⟨_, _, u, rfl, rfl, e, hu⟩; exact ⟨u, hu, e⟩
+
+/-- The same of an edge in a list of stamps. -/
+theorem refIn_spec (u : Option Txt) (S : Option (List Txt)) :
+    (refIn u S = some true ↔ ∃ v l x, u = some v ∧ S = some l ∧ x ∈ l ∧ canon x = some v) ∧
+    (refIn u S = none ↔ S = none ∨ u = none ∧ S ≠ some []) := by
+  rcases S with _ | l <;> rcases u with _ | v
+  · simp [refIn, inBy]
+  · simp [refIn, inBy]
+  · rcases l with _ | ⟨a, l⟩ <;> simp [refIn, inBy]
+  · refine ⟨?_, by simp [refIn, inBy]⟩
+    simp only [refIn, inBy, Option.bind_some, Option.some.injEq, List.any_eq_true, decide_eq_true_eq]
+    constructor
+    · rintro ⟨x, hx, e⟩; exact ⟨v, l, x, rfl, rfl, hx, e⟩
+    · rintro ⟨_, _, x, rfl, rfl, hx, e⟩; exact ⟨x, hx, e⟩
+
+/-- A stamp that names nobody of a known list, whatever else it is (a person outside it, a flow, a name): `in` is FALSE, and
+`not_in` TRUE, so a deny row on `not_in` fires and an allow row on `not_in` admits. -/
+theorem names_no_member {x : Txt} {l : List Txt} (h : ∀ u ∈ l, canon x ≠ some u) :
+    stampIn (some x) (some l) = some false ∧ fires (knot (stampIn (some x) (some l))) ∧
+      admits (knot (stampIn (some x) (some l))) := by
+  have : stampIn (some x) (some l) = some false := by
+    simp only [stampIn, inBy, Option.bind_some, Option.some.injEq, List.any_eq_false, decide_eq_true_eq]
+    exact h
+  simp [this, knot, fires, admits]
+
+/-- **no_id_in_no_list.** A stamp that is no id is in no list that is known, and `not_in` every one. -/
+theorem no_id_in_no_list {x : Txt} (h : canon x = none) (l : List Txt) :
+    stampIn (some x) (some l) = some false ∧ fires (knot (stampIn (some x) (some l))) ∧
+      admits (knot (stampIn (some x) (some l))) :=
+  names_no_member fun u _ e => by rw [h] at e; cases e
+
+/-- **empty_stamp.** An empty stamp (a handler's own write) is as every empty field is: against people it is unknown, so a deny
+row fires on `in` AND on `not_in`, and an allow row admits on neither; against a known list of nobody it is known, and a
+deny row on `in` is quiet. -/
+theorem empty_stamp (l : List Txt) :
+    (l ≠ [] → ∀ v ∈ [stampIn none (some l), knot (stampIn none (some l))], fires v ∧ ¬ admits v) ∧
+      stampIn none (some []) = some false ∧ ¬ fires (stampIn none (some [])) := by
+  refine ⟨fun h => ?_, rfl, fun h => h rfl⟩
+  have : stampIn none (some l) = none := (stampIn_spec none (some l)).2.2 (.inr ⟨rfl, by simpa using h⟩)
+  simp [this, knot, fires, admits]
+
+/-! ### The judge and its SQL
+
+`Cond3` compares numbers, so a text is a number here (`code`, any that gives two texts two numbers). The record of the judge holds
+the stamp as Go reads it, and the one of SQL as PostgreSQL reads it (`lower(created_by)`), beside the ids as they are
+(`user_id::text`). -/
+
+theorem code_exists : ∃ code : Txt → ℚ, Function.Injective code := by
+  haveI : Countable Char := (show Function.Injective Char.toNat from fun _ _ h => Char.toNat_inj.1 h).countable
+  obtain ⟨f, hf⟩ := Countable.exists_injective_nat Txt
+  exact ⟨fun s => (f s : ℚ), fun _ _ h => hf (Nat.cast_injective (R := ℚ) h)⟩
+
+variable {F R : Type} {code : Txt → ℚ}
+
+/-- `Cond3`'s `a in $input.i`, of texts. -/
+lemma inL_texts (hc : Function.Injective code) (env : Env) (db : DB F R) (o r : Cond3.Rec F) (f : F) (i : ℕ)
+    (a : Option Txt) (L : Option (List Txt)) (ha : r.v f = a.map code) (hL : env.getL i = L.map (·.map code)) :
+    evC env db o r (.inL (.col f) i) = inBy (fun x u => decide (x = u)) a L := by
+  rw [inL_spec, hL]
+  rcases L with _ | l
+  · rfl
+  rcases a with _ | x
+  · rcases l with _ | ⟨b, l⟩ <;> simp only [evE, ha, Option.map_none, Option.map_some, Option.bind_some, Option.join_some, inBy,
+      List.map_nil, List.map_cons, List.isEmpty_nil, List.isEmpty_cons, ite_true, reduceCtorEq, ite_false, Bool.false_eq_true]
+  · simp only [evE, ha, Option.map_some, Option.bind_some, Option.join_some, inBy, Option.some.injEq]
+    refine Bool.eq_iff_iff.2 ?_
+    simp only [decide_eq_true_iff, List.any_eq_true, List.mem_map]
+    exact ⟨fun ⟨u, hu, e⟩ => ⟨u, hu, (hc e).symm⟩, fun ⟨u, hu, e⟩ => ⟨u, hu, by rw [e]⟩⟩
+
+/-- **stamp_in_judge.** `stamp in people` and `not_in`, judged with the stamp read by any `ρ`, and the SQL that `Cond3` compiles
+for it, `CASE WHEN <the list can be computed> THEN <the stamp read by ρ> IN (SELECT <the id as a text>) END`: both are `stampIn`,
+in all three values. The reads of Go and of PostgreSQL need not be one function: use this once for each. -/
+theorem stamp_in_judge (hc : Function.Injective code) {ρ : Txt → Txt} (hρ : Reads ρ) (env : Env) (senv : SEnv F R)
+    (db : DB F R) (o r : Cond3.Rec F) (hA : Agree db o env senv) (f : F) (i : ℕ) (s : Option Txt) (L : Option (List Txt))
+    (hs : r.v f = (s.map ρ).map code) (hL : env.getL i = L.map (·.map code)) (hr : ∀ l, L = some l → ∀ u ∈ l, Real u) :
+    evC env db o r (.inL (.col f) i) = stampIn s L ∧ evC env db o r (.notInL (.col f) i) = knot (stampIn s L) ∧
+      sql3 db o r (compile senv (.inL (.col f) i)) = stampIn s L ∧
+      sql3 db o r (compile senv (.notInL (.col f) i)) = knot (stampIn s L) := by
+  have h1 : evC env db o r (.inL (.col f) i) = stampIn s L := by
+    rw [inL_texts hc env db o r f i _ L hs hL, ← stampIn_read hρ s hr]
+    rcases L with _ | l
+    · rfl
+    · rcases s with _ | x <;> rfl
+  have h2 : evC env db o r (.notInL (.col f) i) = knot (stampIn s L) := by rw [notInL_spec, h1]; rfl
+  exact ⟨h1, h2, (compile_faithful db o env senv hA _ r).trans h1, (compile_faithful db o env senv hA _ r).trans h2⟩
+
+/-- The hypotheses of `stamp_in_judge` (and of `ref_in_judge`, read the other way) are met: the stamp in capitals of a person in the
+list, TRUE. -/
+theorem stamp_judge_met : ∃ (code : Txt → ℚ) (env : Env) (senv : SEnv Unit Unit) (db : DB Unit Unit) (r : Cond3.Rec Unit)
+    (s : Txt) (l : List Txt), Function.Injective code ∧ Agree db r env senv ∧ r.v () = ((some s).map low).map code ∧
+      env.getL 0 = (some l).map (·.map code) ∧ (∀ u ∈ l, Real u) ∧ low s ≠ s ∧ stampIn (some s) (some l) = some true := by
+  obtain ⟨code, hc⟩ := code_exists
+  let s := "6B1A0F0E-0000-4000-8000-00000000000A".toList
+  let r : Cond3.Rec Unit := ⟨fun _ => some (code (low s)), fun _ => some [code (low s)]⟩
+  have hA := in_agree (fun _ => []) r [] ([] : SEnv Unit Unit) (agree_nil _ r) (.req ())
+  refine ⟨code, _, _, _, r, s, [low s], hc, agree_snoc _ r [] [] (agree_nil _ r) _ _ hA, rfl, rfl, ?_, ?_, ?_⟩
+  · unfold Real; decide +kernel
+  · decide +kernel
+  · decide +kernel
+
+/-- **ref_in_judge.** `edge in stamps`, each member of the list read by any `ρ`: `user_id::text IN (SELECT lower(created_by))`, or, for
+members that were asked before, `user_id IN ($1, …)` with the ids of `orNil`. -/
+theorem ref_in_judge (hc : Function.Injective code) {ρ : Txt → Txt} (hρ : Reads ρ) (env : Env) (senv : SEnv F R)
+    (db : DB F R) (o r : Cond3.Rec F) (hA : Agree db o env senv) (f : F) (i : ℕ) (u : Option Txt) (S : Option (List Txt))
+    (hu : r.v f = u.map code) (hS : env.getL i = (S.map (·.map ρ)).map (·.map code)) (hr : ∀ v, u = some v → Real v) :
+    evC env db o r (.inL (.col f) i) = refIn u S ∧ evC env db o r (.notInL (.col f) i) = knot (refIn u S) ∧
+      sql3 db o r (compile senv (.inL (.col f) i)) = refIn u S ∧
+      sql3 db o r (compile senv (.notInL (.col f) i)) = knot (refIn u S) := by
+  have h1 : evC env db o r (.inL (.col f) i) = refIn u S := by
+    rw [inL_texts hc env db o r f i u _ hu hS, refIn_read hρ hr]
+  have h2 : evC env db o r (.notInL (.col f) i) = knot (refIn u S) := by rw [notInL_spec, h1]; rfl
+  exact ⟨h1, h2, (compile_faithful db o env senv hA _ r).trans h1, (compile_faithful db o env senv hA _ r).trans h2⟩
+
+/-- **stamp_count_alike.** The count of the records whose stamp is in the list, beside any other test (`rest`), is one number, or
+not computable, for both reads: a `where` that is NULL on one record makes it NULL (`Cond3.where_unknown_refuses`), and the
+stamps that are no ids make none NULL. -/
+theorem stamp_count_alike {β : Type} {ρ ρ' : Txt → Txt} (hρ : Reads ρ) (hρ' : Reads ρ') (rows : List β)
+    (rest : β → Option Bool) (stamp : β → Option Txt) {L : Option (List Txt)} (hL : ∀ l, L = some l → ∀ u ∈ l, Real u) :
+    let count (ρ : Txt → Txt) : Option ℕ :=
+      let w := fun r => kAnd (rest r) (inBy (fun x u => decide (ρ x = u)) (stamp r) L)
+      if rows.all (fun r => (w r).isSome) then some (rows.filter fun r => decide (w r = some true)).length else none
+    count ρ = count ρ' := by
+  simp only [stampIn_read hρ _ hL, stampIn_read hρ' _ hL]
+
+/-! ### The column as it is, and an index of it -/
+
+/-- **bare_column_exact_iff.** The column compared as it is, which an index of it serves, is right for a stamp exactly when the
+stamp is no id written with a capital. `lower(created_by)` is right for each, and an index of the bare column does not serve it. -/
+theorem bare_column_exact_iff (x : Txt) :
+    (∀ u, isId u = true → (x = u ↔ canon x = some u)) ↔ (isId (low x) = true → low x = x) := by
+  constructor
+  · intro h hx
+    exact ((h (low x) hx).2 (by simp [canon, hx])).symm
+  · intro h u hu
+    unfold canon
+    split_ifs with hx
+    · rw [h hx]; simp
+    · simp only [reduceCtorEq, iff_false]
+      rintro rfl
+      refine hx ?_
+      have : low x = x := by
+        have h2 : ∀ c ∈ x, c.toLower = c := by
+          intro c hc
+          obtain ⟨n, hn, rfl⟩ := List.getElem_of_mem hc
+          simp only [isId, Bool.and_eq_true, List.all_eq_true] at hu
+          have := hu.2 (x[n], n) (by simp [List.mem_zipIdx_iff_getElem?, hn])
+          split_ifs at this with hp
+          · have h3 : x[n] = '-' := by simpa using this
+            rw [h3]; rfl
+          · have hm : x[n] ∈ "0123456789abcdef".toList := by simpa using this
+            exact (by decide : ∀ c ∈ "0123456789abcdef".toList, c.toLower = c) _ hm
+        exact (List.map_congr_left h2).trans (List.map_id x)
+      rw [this]; exact hu
+
+/-! ### Witnesses and controls -/
+
+def ana : Txt := "6b1a0f0e-0000-4000-8000-00000000000a".toList
+def bob : Txt := "6b1a0f0e-0000-4000-8000-00000000000b".toList
+def anaCapital : Txt := "6B1A0F0E-0000-4000-8000-00000000000A".toList
+def outsider : Txt := "auth0|ana".toList
+
+/-- Each value is reached, both ways round, and the reads are not one function. -/
+theorem stamp_witness :
+    Real ana ∧ Real bob ∧ canon anaCapital = some ana ∧ canon outsider = none ∧ low outsider ≠ orNil outsider ∧
+      stampIn (some anaCapital) (some [bob, ana]) = some true ∧ stampIn (some outsider) (some [ana]) = some false ∧
+      stampIn none (some [ana]) = none ∧ stampIn (some ana) none = none ∧
+      refIn (some ana) (some [outsider, anaCapital]) = some true ∧ refIn (some bob) (some [outsider, ana]) = some false ∧
+      refIn none (some [outsider]) = none ∧ refIn (some ana) none = none := by
+  unfold Real
+  decide +kernel
+
+/-- Control (the column as it is): the deny row "written by one of the blocked" is quiet for a blocked person whose issuer
+writes ids in capitals, while the same person, read as `$actor.id` is, is on the list. -/
+theorem bare_column_misses_capitals :
+    fires (stampIn (some anaCapital) (some [ana])) ∧
+      ¬ fires (inBy (fun x u => decide (x = u)) (some anaCapital) (some [ana])) := by
+  have h1 : stampIn (some anaCapital) (some [ana]) = some true := by decide +kernel
+  have h2 : inBy (fun x u => decide (x = u)) (some anaCapital) (some [ana]) = some false := by decide +kernel
+  simp [h1, h2, fires]
+
+/-- Control (the stamp is cast to an id, `created_by::uuid`; `none`: the statement fails). ONE record that a name wrote
+fails the read of all. The id is cast to a text. -/
+theorem cast_of_a_stamp_fails {ss : List Txt} (h : ∃ x ∈ ss, canon x = none) : ss.mapM canon = none := by
+  induction ss with
+  | nil => simp at h
+  | cons a l ih =>
+    rcases ha : canon a with _ | v
+    · simp [List.mapM_cons, ha]
+    · obtain ⟨x, hx, e⟩ := h
+      rcases List.mem_cons.1 hx with rfl | hx
+      · rw [ha] at e; cases e
+      · simp [List.mapM_cons, ha, ih ⟨x, hx, e⟩]
+
+/-- Control (the stamps that are no ids are left OUT of the list, in place of `orNil`): the list becomes the empty one, and an
+empty edge is then FALSE in it where it is unknown: the deny row "the manager is among those who wrote" is quiet for a
+record without a manager. -/
+theorem dropped_stamp_quiets :
+    fires (refIn none (some [outsider])) ∧ ¬ fires (refIn none (some ([outsider].filter fun x => (canon x).isSome))) := by
+  have h1 : refIn none (some [outsider]) = none := rfl
+  have h2 : refIn none (some ([outsider].filter fun x => (canon x).isSome)) = some false := by decide +kernel
+  simp [h1, h2, fires]
+
+/-! #### One yes of the control group -/
+
+inductive SF | id | user | team | run | who
+  deriving DecidableEq
+inductive SR | members | votes
+  deriving DecidableEq
+
+def member (u : ℚ) : Cond3.Rec SF := ⟨fun | .user => some u | .team => some 5 | _ => none, fun _ => none⟩
+def yesBy (run : ℚ) (u : Option ℚ) : Cond3.Rec SF := ⟨fun | .id => some 1 | .run => some run | .who => u | _ => none, fun _ => none⟩
+def aRun : Cond3.Rec SF := ⟨fun | .id => some 7 | _ => none, fun _ => none⟩
+def dbOf (group : List ℚ) (votes : List (Cond3.Rec SF)) : DB SF SR
+  | .members => group.map member
+  | .votes => votes
+
+/-- `people`: the members of team 5. Deny: the yes votes on this run whose `created_by` is in `people` are fewer than one. -/
+def oneYes : Table SF SR :=
+  perm [.vals .members .user (.cmp .eq (.col .team) (.lit 5)),
+      .one (.ag .count .votes .id (.all [.cmp .eq (.col .run) (.outer .id), .inL (.col .who) 0]))]
+    [(true, .all []), (false, .cmp .lt (.inp 1) (.lit 1))]
+
+/-- The same question the other way round. `voters`: `created_by` of the votes on this run. Deny: the members of team 5 whose
+user is in `voters` are fewer than one. -/
+def oneVoter : Table SF SR :=
+  perm [.vals .votes .who (.cmp .eq (.col .run) (.outer .id)),
+      .one (.ag .count .members .user (.all [.cmp .eq (.col .team) (.lit 5), .inL (.col .user) 0]))]
+    [(true, .all []), (false, .cmp .lt (.inp 1) (.lit 1))]
+
+def passes (T : Table SF SR) (group : List ℚ) (votes : List (Cond3.Rec SF)) : Prop :=
+  Cond3.admits T (dbOf group votes) aRun ∧ (sqlRows (tableIs T allow) (dbOf group votes) [aRun]).length = 1
+
+def refuses (T : Table SF SR) (group : List ℚ) (votes : List (Cond3.Rec SF)) : Prop :=
+  ¬ Cond3.admits T (dbOf group votes) aRun ∧ (sqlRows (tableIs T allow) (dbOf group votes) [aRun]).length = 0
+
+/-- **one_yes_of_the_group** (witness). 1 and 2 are the group, 3 is a person outside it, 9 a flow, 0 the read of a name that
+is no id. A get and a list say the same. One yes of the group passes, whoever else said yes; without one it is refused, and a
+group of nobody refuses all. An empty stamp on ANOTHER run changes nothing. -/
+theorem one_yes_of_the_group :
+    passes oneYes [1, 2] [yesBy 7 (some 3), yesBy 7 (some 9), yesBy 7 (some 0), yesBy 7 (some 2)] ∧
+      refuses oneYes [1, 2] [yesBy 7 (some 3), yesBy 7 (some 9), yesBy 7 (some 0), yesBy 8 (some 2)] ∧
+      refuses oneYes [] [yesBy 7 (some 2)] ∧ passes oneYes [1, 2] [yesBy 8 none, yesBy 7 (some 2)] ∧
+      passes oneVoter [1, 2] [yesBy 7 (some 3), yesBy 7 (some 9), yesBy 7 (some 0), yesBy 7 (some 2)] ∧
+      refuses oneVoter [1, 2] [yesBy 7 (some 3), yesBy 7 (some 9), yesBy 7 (some 0), yesBy 8 (some 2)] := by
+  unfold passes refuses
+  decide +kernel
+
+/-- **ways_round_differ** (control). The two ways round are one question but for an EMPTY stamp. In a `where` it is unknown,
+and one such record of the run makes the whole count not computable: refused, though 2 said yes. In a list it is not there
+(`Cond3.values_spec`): the yes of 2 counts. -/
+theorem ways_round_differ :
+    refuses oneYes [1, 2] [yesBy 7 none, yesBy 7 (some 2)] ∧ passes oneVoter [1, 2] [yesBy 7 none, yesBy 7 (some 2)] := by
+  unfold passes refuses
+  decide +kernel
+
+/-! ### What the save takes -/
+
+/-- What a save knows of a side: the kind of its values, and whether it is `created_by` or `updated_by`. -/
+inductive Kd | ref | text | other (n : ℕ)
+  deriving DecidableEq
+
+structure Side where
+  kd : Kd
+  stamp : Bool := false
+  deriving DecidableEq
+
+/-- `left in list`, `left not_in list` (`isIn`), or another comparison; `list`: the right side is one list, the value of an input. -/
+structure Atm where
+  isIn : Bool
+  list : Bool
+  left : Side
+  right : Side
+  deriving DecidableEq
+
+/-- The save of before: the two sides have one kind. -/
+def Atm.tookBefore (a : Atm) : Bool := decide (a.left.kd = a.right.kd)
+
+/-- What it takes more: `in` and `not_in` of a list input alone, a stamp and references, either way round. -/
+def Atm.byId (a : Atm) : Bool :=
+  a.isIn && a.list && (a.left.stamp && decide (a.right.kd = .ref) || decide (a.left.kd = .ref) && a.right.stamp)
+
+def Atm.takes (a : Atm) : Bool := a.tookBefore || a.byId
+
+/-- A stamp is a text. -/
+def Atm.Ok (a : Atm) : Prop := (a.left.stamp = true → a.left.kd = .text) ∧ (a.right.stamp = true → a.right.kd = .text)
+
+/-- The judge: a stamp is read by `ρ` in the new atoms only; every other comparison is of the texts as they are. -/
+def Atm.judge (ρ : Txt → Txt) (a : Atm) (x : Option Txt) (l : Option (List Txt)) : Option Bool :=
+  let rd := fun s : Side => if a.byId && s.stamp then ρ else id
+  inBy (fun x u => decide (x = u)) (x.map (rd a.left)) (l.map (·.map (rd a.right)))
+
+/-- **old_answers_stay.** What a save took before it takes, and answers as it did, whatever the read is. -/
+theorem old_answers_stay {a : Atm} (hk : a.Ok) (h : a.tookBefore = true) (ρ : Txt → Txt) (x : Option Txt)
+    (l : Option (List Txt)) : a.takes = true ∧ a.judge ρ x l = inBy (fun x u => decide (x = u)) x l := by
+  have hn : a.byId = false := by
+    simp only [Atm.tookBefore, decide_eq_true_eq] at h
+    rw [← Bool.not_eq_true]
+    simp only [Atm.byId, Bool.and_eq_true, Bool.or_eq_true, decide_eq_true_eq]
+    rintro ⟨-, ⟨hs, hr⟩ | ⟨hl, hs⟩⟩
+    · have := hk.1 hs; rw [h, hr] at this; cases this
+    · have := hk.2 hs; rw [← h, hl] at this; cases this
+  exact ⟨by simp [Atm.takes, h], by simp [Atm.judge, hn]⟩
+
+/-- What is new, all of it: no other text beside a reference, no comparison of two fields, no list written out. -/
+theorem only_this_is_new : ∀ (a : Atm), a.takes = true ∧ a.tookBefore = false →
+    a.isIn = true ∧ a.list = true ∧ (a.left.stamp = true ∧ a.right.kd = .ref ∨ a.left.kd = .ref ∧ a.right.stamp = true) := by
+  rintro a ⟨h, hn⟩
+  simpa [Atm.takes, hn, Atm.byId, and_assoc] using h
+
+/-- Control (a stamp read in lower case wherever it stands): `created_by in {"ref": "$actor.via"}`, taken before, with an
+agent whose name has a capital: TRUE before, and FALSE with the stamp read so, and the deny row on it is quiet. -/
+theorem lower_everywhere_changes :
+    let a : Atm := ⟨true, true, ⟨.text, true⟩, ⟨.text, false⟩⟩
+    let x := "Agent".toList
+    a.tookBefore = true ∧ a.judge low (some x) (some [x]) = some true ∧
+      inBy (fun x u => decide (x = u)) (some (low x)) (some [x]) = some false := by
+  decide +kernel
+
+end Stamp
 
 end Z0laws.Intersects
