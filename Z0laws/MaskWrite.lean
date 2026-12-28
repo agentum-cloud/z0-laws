@@ -131,7 +131,7 @@ What it does NOT say:
 * visibility and If-Match. Both are shown and equal on the twins (`Actions.order_of_checks`). The ETag must be the
   version, never a hash of the content, or If-Match differs on the twins.
 * the create, which has no stored record.
-* the write-time `Handler.Match`, the outbox row, the audit diff (`hiddenOf`) and timing.
+* the write-time `Handler.Match`, the outbox row and timing. The row of the trail is "The trail" below.
 * a bridge between `changed` here and RefScope's `asksTok`: they agree on a shown field by definition only; if RefScope
   ever models a mask, prove it.
 
@@ -205,6 +205,71 @@ z0 side.
       `mask_reads_hidden_breaks`): no new leak, since the GET gives the bit away already.
     - policy.md says it in one line: such a row tells its principals that field's bit with every answer. It sits with
       the Unique line and the named-action line above.
+
+## The trail: what the row of a write keeps when its writer may not read the record
+
+The trail has, for each field a write changed, `[old, new]` (a create: the value), or `{"changed":true}` where core
+announced the name as hidden. Until now the writer's own mask, on either image, hid both sides; so a record that its
+writer may not read had no value in its trail, and an approval that takes a record out of its writer's sight lost its
+status. That mask is there for a rule that lets people read the rows of their own writes. The rule here keeps it for
+that, side by side:
+* the NEW value is kept where the writer sees the new image, or gave the value that is stored: a member of the body as
+  sent, or what the declared action sets its field to;
+* the OLD value is kept where the writer sees the old image;
+* the names hidden from everybody (`hid`: the table's names, Secret, Digest, redacted) lose both sides, as before;
+* a write that is not the writer's own (`own`: no actor, a handler's, one made for an outer write) is as before.
+
+Model. `Wrt` is one committed write: the image before, the image STORED (whatever a Hook made of it), the mask, `hid`,
+`given`, `own`. `note0` is what core announces today, `note1` from now on: the same list `hidden`, and beside it the
+names whose old and whose new side may be kept. `trig0` and `trig1` are the two triggers, `row0` and `row1` the rows of
+today and of z0.
+
+Laws.
+* `own_row_tells_nothing`: two worlds the writer cannot tell apart (`Alike`: the same request, the same sight of both
+  images, the same names changed) give the same row today; and the same row in z0 if in both, too, the same values given
+  are the values stored (`SameKept`).
+* `blind_row_tells_exactly`: for a writer who sees nothing, an IFF. Today's row tells the names that changed. z0's tells
+  that, and whether each value given is the one stored: the one thing that is new. With no Hook that is known from the
+  request, and nothing is new (`no_hook_names_alone`).
+* `others_as_today`: a field hidden from everybody is `{"changed":true}`, as today; so is a write not the writer's own.
+* `off_the_table_is_the_record`: of any other field the rows hide the whole record or nothing. So what other readers of
+  the trail read from now on is a value of a RECORD kept from its writer, never one of a field that a rule's list
+  leaves out (`others_read_what_was_sent` is the case).
+* `keeps_what_was_asked`, `sides_apart`: a create has every value sent, an approval both sides of its status, a blind
+  patch the new side; no entry says less than today's.
+* `release_pairs`: the old trigger under the new program, and the new trigger under the old one, write today's row.
+
+What is told, to a writer who may read the rows of their own writes and not the record:
+* the names that changed, hence that a value sent equals the one stored (no entry), today too (`equal_is_told_today`);
+* that a Hook made another value of the one sent (the entry is hidden): new (`hook_bit_is_new`). It is one bit for each
+  field sent and each write. A Hook that decides by a hidden value whether to replace what was sent answers so a
+  question about it at each write. A patch of a JSON field does the same with no Hook, for it is merged (`newR` has no
+  such field): the bit tells that the stored value had members the patch did not send;
+* which fields every reader is refused, today too. `Alike` has `hid` equal: where it follows the record (a stamp
+  `redacted`), the row tells that stamp.
+
+Rivals refuted: `no_mask_breaks` (the writer's mask dropped), `one_seen_both_kept_breaks` (both sides kept when one is
+seen, either way round), `sent_by_name_breaks` ("sent" by the name alone), `compare_with_merged_breaks` (compared with
+the record before the Hook: a patch of a JSON field is merged into the hidden value), `compare_before_store_breaks`
+(compared before the database makes the value). Controls: `inner_write_breaks` (`own`), `everyones_mask_breaks` (`hid`).
+Witness: `trail_witness`.
+
+What it does NOT say: who may read the trail; another program that acts for the same person with less sight and reads
+the rows of that person; a row read after the rules changed; the rows of a record that a later write of somebody else
+leaves; what a client's own code, acting as the person, puts in a body.
+
+The world the Go must make true.
+12. `given` is the body as the client sent it, in canonical form, with the field a declared action sets: the member
+    itself, never the record made of it. It is compared by `SameValue` with the record handed to the store, after the
+    last Hook. A field the database makes (Generated) is never given. A Default the write filled in may be counted as
+    given only where the caller reads it in the published description: the laws hold for any `given` that is made of the
+    request and of what is published.
+13. `own` is false for a write with no actor, under a handler's mark, or made for an outer one (a Hook's Writer, a
+    cascade, a step): their values are not the actor's, and the mask may be the handler's.
+14. Every mask that is not made of the rows, and hides a field from every reader, is in `hid`, on both images: the value
+    of a setting declared redacted, whatever the stamp of its row.
+15. `hidden` is announced as before, whole; the two lists beside it hold no name of `hid`; a trigger that finds none
+    keeps no side. An entry that keeps no side is `{"changed":true}`, never a pair of two.
 -/
 
 namespace Z0laws.MaskWrite
@@ -864,5 +929,433 @@ theorem mask_reads_hidden_breaks :
     tag (run S0 mkV allow .patch oB setVip) = .unknown ∧ tag (run S0 mkV allow .patch oA setVip) = .guard := by
   refine ⟨by decide, ?_, by decide, by decide⟩
   intro g hg; cases g <;> simp_all [oA, oB, rec3]
+
+/-! ## The row of the trail: what it keeps of a write whose writer may not read the record
+
+The model, the laws and the world are in the last part of the header. -/
+
+section Trail
+
+/-- One side of a changed field in the row: its value, or that it changed (`{"changed":true}`). -/
+inductive Side (V : Type) | val (v : Option V) | changed
+  deriving DecidableEq
+
+/-- What the row says of a changed field: `{"changed":true}` in the place of both sides, the value of a create, or
+`[old, new]`. -/
+inductive Entry (V : Type) | whole | one (v : Option V) | pair (a b : Side V)
+  deriving DecidableEq
+
+/-- One committed write as its row is made: the image before (`none`: a create), the image STORED, the writer's mask,
+the names hidden from every reader of the trail, what the writer gave (the members of the body as sent, and what the
+declared action sets its field to), and whether the write is the writer's own (an actor, no handler, not made for an
+outer write). -/
+structure Wrt (F V : Type) where
+  old : Option (Rec F V)
+  new : Rec F V
+  mask : Rec F V → F → Bool
+  hid : F → Bool
+  given : Body F V
+  own : Bool
+
+/-- What core announces to the trigger: the names of today, and beside them the sides that may be kept. -/
+structure Note (F : Type) where
+  hidden : F → Bool
+  keepOld : F → Bool
+  keepNew : F → Bool
+
+omit [Fintype F] [DecidableEq F]
+variable [DecidableEq V]
+
+/-- The write changes `g`: a create gives it a value, an update another one. -/
+def Wrt.chg (w : Wrt F V) (g : F) : Bool :=
+  match w.old with
+  | none => w.new g != none
+  | some o => o g != w.new g
+
+/-- What the writer gave for `g` is what is stored. -/
+def Wrt.asGiven (w : Wrt F V) (g : F) : Bool := w.given g == some (w.new g)
+
+/-- The names a program announces as hidden, in this release as in the one before: those hidden from every reader, and
+the writer's own mask on either image. -/
+def Wrt.hidden (w : Wrt F V) (g : F) : Bool := w.hid g || w.mask w.new g || w.old.any fun o => w.mask o g
+
+/-- The announcement of the release before: it knows one list. -/
+def note0 (w : Wrt F V) : Note F := ⟨w.hidden, fun _ => false, fun _ => false⟩
+
+/-- An announcement whose new sides are kept by `kn`; the old side is kept where the writer sees the old image. -/
+def noteBy (kn : F → Bool) (w : Wrt F V) : Note F :=
+  ⟨w.hidden, fun g => w.own && !w.hid g && w.old.any fun o => !w.mask o g, fun g => w.own && !w.hid g && kn g⟩
+
+/-- z0's announcement: the new side is kept where the writer sees the new image, or gave the value stored. -/
+def note1 (w : Wrt F V) : Note F := noteBy (fun g => !w.mask w.new g || w.asGiven g) w
+
+/-- An entry with both values. -/
+def full (old : Option (Rec F V)) (n : Rec F V) (g : F) : Entry V :=
+  match old with
+  | none => .one (n g)
+  | some o => .pair (.val (o g)) (.val (n g))
+
+/-- An entry with the sides `ko` and `kn` kept. -/
+def sides (ko kn : Bool) (old : Option (Rec F V)) (n : Rec F V) (g : F) : Entry V :=
+  match old with
+  | none => if kn then .one (n g) else .whole
+  | some o => if ko || kn then
+      .pair (if ko then .val (o g) else .changed) (if kn then .val (n g) else .changed) else .whole
+
+omit [DecidableEq V] in
+lemma sides_none (old : Option (Rec F V)) (n : Rec F V) (g : F) : sides false false old n g = .whole := by
+  cases old <;> simp [sides]
+
+/-- The trigger of the release before: a name in the list `hidden` loses both sides. -/
+def trig0 (a : Note F) (w : Wrt F V) (g : F) : Option (Entry V) :=
+  if w.chg g then some (if a.hidden g then .whole else full w.old w.new g) else none
+
+/-- The new trigger: a name in the list `hidden` keeps the sides the announcement says. -/
+def trig1 (a : Note F) (w : Wrt F V) (g : F) : Option (Entry V) :=
+  if w.chg g then
+    some (if a.hidden g then sides (a.keepOld g) (a.keepNew g) w.old w.new g else full w.old w.new g)
+  else none
+
+/-- The row of today. -/
+def row0 (w : Wrt F V) : F → Option (Entry V) := trig0 (note0 w) w
+
+/-- The row z0 writes. -/
+def row1 (w : Wrt F V) : F → Option (Entry V) := trig1 (note1 w) w
+
+/-- Two worlds that the writer cannot tell apart: the same request, the same sight of the old and of the new image
+(`getBody`: a hidden field is absent, never null), the same names hidden from everybody, and the same fields changed. -/
+def Alike (w w' : Wrt F V) : Prop :=
+  w.given = w'.given ∧ w.own = w'.own ∧
+    w.old.map (fun o => getBody (w.mask o) o) = w'.old.map (fun o => getBody (w'.mask o) o) ∧
+    getBody (w.mask w.new) w.new = getBody (w'.mask w'.new) w'.new ∧ w.hid = w'.hid ∧ w.chg = w'.chg
+
+/-- The one bit more: on a changed field that the writer gave and does not see after the write, whether the value
+stored is the one given. -/
+def SameKept (w w' : Wrt F V) : Prop :=
+  ∀ g, w.own = true → w.chg g = true → w.hid g = false → w.mask w.new g = true → w.asGiven g = w'.asGiven g
+
+omit [DecidableEq V] in
+lemma getBody_eq {h h' : F → Bool} {r r' : Rec F V} (e : getBody h r = getBody h' r') (g : F) :
+    h g = h' g ∧ (h g = false → r g = r' g) := by
+  have := congrFun e g
+  simp only [getBody] at this
+  by_cases h1 : h g = true <;> by_cases h2 : h' g = true <;> simp_all
+
+/-- Rule: "the writer learns nothing from their own row". Two worlds that agree on what the writer sent and the action,
+on what they see of the old and of the new image, and on which fields changed, give the same row today; they give the
+same row in z0 when they agree, too, on whether each value given is the value stored (`SameKept`: a Hook's bit). -/
+theorem own_row_tells_nothing (w w' : Wrt F V) (h : Alike w w') :
+    row0 w = row0 w' ∧ (SameKept w w' → row1 w = row1 w') := by
+  obtain ⟨o, n, mk, hid, given, own⟩ := w
+  obtain ⟨o', n', mk', hid', given', own'⟩ := w'
+  obtain ⟨h1, h2, h3, h4, h5, h6⟩ := h
+  dsimp only at h1 h2 h3 h4 h5
+  subst h1 h2 h5
+  have hn := getBody_eq h4
+  constructor
+  · funext g
+    obtain ⟨hng, hnv⟩ := hn g
+    have h6g := congrFun h6 g
+    rcases o with _ | o <;> rcases o' with _ | o' <;>
+      simp only [Option.map_none, Option.map_some, reduceCtorEq, Option.some.injEq] at h3
+    · simp only [row0, trig0, note0, Wrt.hidden, ← h6g, ← hng]
+      by_cases hm : mk n g = true <;> simp_all [full]
+    · obtain ⟨hog, hov⟩ := getBody_eq h3 g
+      simp only [row0, trig0, note0, Wrt.hidden, ← h6g, ← hng]
+      by_cases hm : mk n g = true <;> by_cases hm' : mk o g = true <;> simp_all [full]
+  · intro hk
+    funext g
+    obtain ⟨hng, hnv⟩ := hn g
+    have h6g := congrFun h6 g
+    have hkg := hk g
+    have hval : ∀ a b : Option V, (given g == some a) = true → (given g == some b) = true → a = b := by
+      intro a b ha hb
+      rw [beq_iff_eq] at ha hb
+      exact Option.some.inj (ha.symm.trans hb)
+    simp only [Wrt.asGiven] at hkg
+    have hv := hval (n g) (n' g)
+    rcases o with _ | o <;> rcases o' with _ | o' <;>
+      simp only [Option.map_none, Option.map_some, reduceCtorEq, Option.some.injEq] at h3
+    · simp only [row1, trig1, note1, noteBy, Wrt.hidden, Wrt.asGiven, ← h6g, ← hng]
+      by_cases hc : (Wrt.chg ⟨none, n, mk, hid, given, own⟩ g) = true <;> by_cases hm : mk n g = true <;>
+        by_cases hh : hid g = true <;>
+        by_cases q1 : own = true <;> by_cases hs : (given g == some (n g)) = true <;> simp_all [full, sides]
+    · obtain ⟨hog, hov⟩ := getBody_eq h3 g
+      simp only [row1, trig1, note1, noteBy, Wrt.hidden, Wrt.asGiven, ← h6g, ← hng]
+      by_cases hc : (Wrt.chg ⟨some o, n, mk, hid, given, own⟩ g) = true <;> by_cases hm : mk n g = true <;>
+        by_cases hm' : mk o g = true <;>
+        by_cases hh : hid g = true <;> by_cases q2 : own = true <;> by_cases hs : (given g == some (n g)) = true <;>
+          simp_all [full, sides]
+
+/-- Rule: "say exactly what is told". For a writer who sees nothing of the record, before or after, and who sent the
+same: the row of today tells which fields changed and nothing else; z0's row tells that, and of each changed field that
+no name hides whether the value given is the value stored. Nothing else, and no less. -/
+theorem blind_row_tells_exactly (w w' : Wrt F V) (hb : ∀ r g, w.mask r g = true) (hb' : ∀ r g, w'.mask r g = true)
+    (hg : w.given = w'.given) (hh : w.hid = w'.hid) (ho : w.own = true) (ho' : w'.own = true)
+    (hop : w.old.isSome = w'.old.isSome) :
+    (row0 w = row0 w' ↔ ∀ g, w.chg g = w'.chg g) ∧
+    (row1 w = row1 w' ↔ ∀ g, w.chg g = w'.chg g ∧
+      (w.chg g = true → w.hid g = false → w.asGiven g = w'.asGiven g)) := by
+  have hval : ∀ g, w.asGiven g = true → w'.asGiven g = true → w.new g = w'.new g := by
+    intro g h1 h2
+    simp only [Wrt.asGiven, beq_iff_eq, hg] at h1 h2
+    exact Option.some.inj (h1.symm.trans h2)
+  constructor
+  · rw [funext_iff]
+    refine forall_congr' fun g => ?_
+    simp only [row0, trig0, note0, Wrt.hidden, hb, hb']
+    by_cases q3 : w.chg g = true <;> by_cases q4 : w'.chg g = true <;> simp_all
+  · rw [funext_iff]
+    refine forall_congr' fun g => ?_
+    have hv := hval g
+    rcases h1 : w.old with _ | o <;> rcases h2 : w'.old with _ | o' <;> simp [h1, h2] at hop <;>
+      simp only [row1, trig1, note1, noteBy, Wrt.hidden, hb, hb', ho, ho', h1, h2, ← hh] <;>
+      by_cases q5 : w.chg g = true <;> by_cases q6 : w'.chg g = true <;> by_cases q7 : w.hid g = true <;>
+        by_cases hs : w.asGiven g = true <;>
+      by_cases hs' : w'.asGiven g = true <;> simp_all [sides]
+
+omit [DecidableEq V] in
+/-- With no Hook the record a write leaves holds each value of the body as sent (`newR`; no body that commits names an
+outside field). -/
+lemma no_hook_as_given [DecidableEq V] (c : Cfg) (S : Schema F V) (h : F → Bool) (op : Op) (o : Rec F V) (w : Wrt F V)
+    (hn : w.new = newR c S h op o w.given) (hout : ∀ g, (w.given g).isSome = true → outF c S h g = false) (g : F) :
+    w.asGiven g = (w.given g).isSome := by
+  simp only [Wrt.asGiven, hn, newR]
+  cases hb : w.given g with
+  | none => simp
+  | some v => have := hout g (by simp [hb]); cases op <;> simp [this]
+
+/-- With no Hook the bit says nothing: the row of a blind writer tells which fields changed, as today, and no more. -/
+theorem no_hook_names_alone (c : Cfg) (S : Schema F V) (h h' : F → Bool) (op : Op) (o o' : Rec F V) (w w' : Wrt F V)
+    (hb : ∀ r g, w.mask r g = true) (hb' : ∀ r g, w'.mask r g = true) (hg : w.given = w'.given)
+    (hh : w.hid = w'.hid) (ho : w.own = true) (ho' : w'.own = true) (hop : w.old.isSome = w'.old.isSome)
+    (hn : w.new = newR c S h op o w.given) (hn' : w'.new = newR c S h' op o' w'.given)
+    (hout : ∀ g, (w.given g).isSome = true → outF c S h g = false ∧ outF c S h' g = false) :
+    row1 w = row1 w' ↔ ∀ g, w.chg g = w'.chg g := by
+  rw [(blind_row_tells_exactly w w' hb hb' hg hh ho ho' hop).2]
+  refine forall_congr' fun g => and_iff_left fun _ _ => ?_
+  rw [no_hook_as_given c S h op o w hn (fun g hs => (hout g hs).1),
+    no_hook_as_given c S h' op o' w' hn' (fun g hs => (hout g (hg ▸ hs)).2), hg]
+
+/-- Rule: "nobody else learns what is hidden from everybody": a field of the table's names, a Secret, a Digest or a
+redacted one is `{"changed":true}`, both sides at once, as today; and a write that is not the writer's own (no actor, a
+handler's, one made for an outer write) leaves the row of today. -/
+theorem others_as_today (w : Wrt F V) (g : F) :
+    (w.hid g = true → row1 w g = row0 w g ∧ row0 w g = if w.chg g then some .whole else none) ∧
+    (w.own = false → row1 w g = row0 w g) := by
+  constructor <;> intro h <;>
+    simp [row1, row0, trig1, trig0, note1, noteBy, note0, Wrt.hidden, h, sides_none]
+
+/-- The mask that the allow rows of a get give (`rows`: the records each takes, no deny row taking them, and the fields
+it shows). -/
+def rowsMask (rows : List ((Rec F V → Bool) × (F → Bool))) (r : Rec F V) (g : F) : Bool :=
+  !rows.any fun a => a.1 r && a.2 g
+
+/-- The table's names: what some allow row leaves out. -/
+def tableNames (rows : List ((Rec F V → Bool) × (F → Bool))) (g : F) : Bool := rows.any fun a => !a.2 g
+
+omit [DecidableEq V] in
+/-- Of a field that is none of the table's names, the rows hide the whole record or nothing. So what a reader of the
+trail reads now and did not before is a value of a record kept from the WRITER, never one of a field that a row's list
+leaves out. -/
+theorem off_the_table_is_the_record (rows : List ((Rec F V → Bool) × (F → Bool))) (r : Rec F V) (g : F)
+    (h : tableNames rows g = false) : rowsMask rows r g = !rows.any fun a => a.1 r := by
+  induction rows with
+  | nil => rfl
+  | cons a l ih =>
+    simp only [tableNames, List.any_cons, Bool.or_eq_false_iff, Bool.not_eq_false'] at h
+    have := ih h.2
+    simp only [rowsMask, List.any_cons, h.1, Bool.and_true, Bool.not_or] at this ⊢
+    rw [this]
+
+/-- Rule: "it keeps what was asked", for a writer's own write and a field that is hidden from nobody by name. A create
+has every value given that is stored; a value given to a record that the writer saw before has both sides, seen after or
+not; one given to a record never seen has the new side alone. And no entry says less than today's. -/
+theorem keeps_what_was_asked (w : Wrt F V) (ho : w.own = true) (g : F) (hh : w.hid g = false) :
+    (∀ v, w.old = none → w.given g = some (some v) → w.new g = some v → row1 w g = some (.one (some v))) ∧
+    (∀ o v, w.old = some o → w.given g = some v → w.new g = v → o g ≠ v →
+      (w.mask o g = false → row1 w g = some (.pair (.val (o g)) (.val v))) ∧
+      (w.mask o g = true → row1 w g = some (.pair .changed (.val v)))) ∧
+    (∀ e, row0 w g = some e → e ≠ .whole → row1 w g = some e) := by
+  refine ⟨fun v h1 h2 h3 => ?_, fun o v h1 h2 h3 h4 => ⟨fun h5 => ?_, fun h5 => ?_⟩, fun e he hne => ?_⟩
+  · by_cases hm : w.mask w.new g = true <;>
+      simp [row1, trig1, note1, noteBy, Wrt.chg, Wrt.hidden, Wrt.asGiven, sides, full, *]
+  · by_cases hm : w.mask w.new g = true <;>
+      simp [row1, trig1, note1, noteBy, Wrt.chg, Wrt.hidden, Wrt.asGiven, sides, full, *]
+  · by_cases hm : w.mask w.new g = true <;>
+      simp [row1, trig1, note1, noteBy, Wrt.chg, Wrt.hidden, Wrt.asGiven, sides, full, *]
+  · simp only [row0, trig0, note0] at he
+    simp only [row1, trig1, note1, noteBy]
+    by_cases hc : w.chg g = true <;> by_cases hd : w.hidden g = true <;> simp_all
+
+/-- Rule: "a side is kept or hidden by itself": the whole of what z0 writes for a changed field of the writer's own
+update. -/
+theorem sides_apart (w : Wrt F V) (o : Rec F V) (ho : w.own = true) (hold : w.old = some o) (g : F)
+    (hc : w.chg g = true) (hh : w.hid g = false) :
+    let ko := !w.mask o g
+    let kn := !w.mask w.new g || w.asGiven g
+    row1 w g = some (if ko || kn then
+      .pair (if ko then .val (o g) else .changed) (if kn then .val (w.new g) else .changed) else .whole) := by
+  simp only [row1, trig1, note1, noteBy, Wrt.hidden, hold, hc, hh, ho]
+  by_cases q10 : w.mask o g = true <;> by_cases q11 : w.mask w.new g = true <;> by_cases q12 : w.asGiven g = true <;>
+    simp_all [sides, full]
+
+/-- Rule: "a release beside this one". The trigger and the program each of either release: only the new trigger under
+the new program writes the new row. The three other pairs write today's. -/
+theorem release_pairs (w : Wrt F V) :
+    trig0 (note0 w) w = row0 w ∧ trig0 (note1 w) w = row0 w ∧ trig1 (note0 w) w = row0 w ∧
+      trig1 (note1 w) w = row1 w := by
+  refine ⟨rfl, rfl, ?_, rfl⟩
+  funext g
+  by_cases q : w.chg g = true <;> by_cases q' : w.hidden g = true <;>
+    simp [row0, trig1, trig0, note0, sides_none, q, q']
+
+end Trail
+
+/-! ### Witness and controls of the trail
+
+`note` is what a clerk writes and may not read; `vip` is what a Hook or a Default fills; `name` moves the record in and
+out of sight. -/
+
+/-- The clerk sees nothing. -/
+def blind : Rec MF ℕ → MF → Bool := fun _ _ => true
+
+/-- The clerk sees the record while `name` is 0 ("waiting"). -/
+def whileNew : Rec MF ℕ → MF → Bool := fun r _ => r .name != some 0
+
+def noName : MF → Bool := fun _ => false
+
+/-- Witness: a blind create has what was sent and hides what a Hook filled in; an approval by one who saw the record
+before and not after keeps both sides of its status and hides the new side of what a Hook changed; a blind patch has the
+new value alone. Today each is names alone. -/
+theorem trail_witness :
+    let create : Wrt MF ℕ := ⟨none, rec3 0 7 5, blind, noName,
+      fun | .vip => none | .name => some (some 0) | .note => some (some 5), true⟩
+    let approve : Wrt MF ℕ := ⟨some (rec3 0 7 5), rec3 2 8 5, whileNew, noName, setName, true⟩
+    let patch : Wrt MF ℕ := ⟨some (rec3 0 7 4), rec3 0 7 5, blind, noName, setNote, true⟩
+    (row1 create .name = some (.one (some 0)) ∧ row1 create .note = some (.one (some 5)) ∧
+      row1 create .vip = some .whole ∧ ∀ g, row0 create g = some .whole) ∧
+    (row1 approve .name = some (.pair (.val (some 0)) (.val (some 2))) ∧
+      row1 approve .vip = some (.pair (.val (some 7)) .changed) ∧ row1 approve .note = none ∧
+      row0 approve .name = some .whole) ∧
+    (row1 patch .note = some (.pair .changed (.val (some 5))) ∧ row0 patch .note = some .whole) := by
+  decide
+
+/-- Told today too: a blind patch of `note := 5` leaves no entry where the stored `note` is 5, and an entry where it is
+4. The trail of names alone answers a guess as well. -/
+theorem equal_is_told_today :
+    let w (o : ℕ) : Wrt MF ℕ := ⟨some (rec3 0 7 o), rec3 0 7 5, blind, noName, setNote, true⟩
+    row0 (w 5) .note = none ∧ row0 (w 4) .note = some .whole ∧ row1 (w 5) .note = none := by
+  decide
+
+/-- Told from now on, the declassification of `SameKept`: a Hook that puts the hidden `vip` in the `note` that the clerk
+sent. Two worlds that the clerk cannot tell apart, one row today and two in z0: the entry is hidden where the Hook made
+another value. The value it made is in neither. -/
+theorem hook_bit_is_new :
+    let w (vip : ℕ) : Wrt MF ℕ := ⟨some (rec3 0 vip 4), rec3 0 vip vip, blind, noName, setNote, true⟩
+    Alike (w 5) (w 6) ∧ row0 (w 5) = row0 (w 6) ∧
+    row1 (w 5) .note = some (.pair .changed (.val (some 5))) ∧ row1 (w 6) .note = some .whole ∧
+    row1 (w 6) = row1 (w 7) := by
+  unfold Alike; decide
+
+/-- Rival (the writer's mask dropped whole): the clerk reads in their own row the old value of what they patched. Two
+worlds alike, two rows; z0 gives one. -/
+theorem no_mask_breaks :
+    let w (o : ℕ) : Wrt MF ℕ := ⟨some (rec3 0 7 o), rec3 0 7 5, blind, noName, setNote, true⟩
+    let all (w : Wrt MF ℕ) : Note MF := ⟨w.hid, fun _ => false, fun _ => false⟩
+    Alike (w 3) (w 4) ∧ SameKept (w 3) (w 4) ∧
+    trig1 (all (w 3)) (w 3) .note = some (.pair (.val (some 3)) (.val (some 5))) ∧
+    trig1 (all (w 4)) (w 4) .note = some (.pair (.val (some 4)) (.val (some 5))) ∧ row1 (w 3) = row1 (w 4) := by
+  unfold Alike SameKept; decide
+
+/-- Rival (both sides kept when one is seen): an approver who sees the record before and not after reads the `vip` that
+a Hook gave it as it left their sight; and one who sees it after and not before, the old `vip`. z0 gives one row. -/
+theorem one_seen_both_kept_breaks :
+    let out (v : ℕ) : Wrt MF ℕ := ⟨some (rec3 0 7 5), rec3 2 v 5, whileNew, noName, setName, true⟩
+    let into (v : ℕ) : Wrt MF ℕ := ⟨some (rec3 1 v 5), rec3 0 9 5, whileNew, noName,
+      fun g => if g = .name then some (some 0) else none, true⟩
+    let either (w : Wrt MF ℕ) : Note MF :=
+      let k := fun g => (note1 w).keepOld g || (note1 w).keepNew g
+      ⟨w.hidden, k, k⟩
+    (Alike (out 8) (out 9) ∧ SameKept (out 8) (out 9) ∧
+      trig1 (either (out 8)) (out 8) .vip ≠ trig1 (either (out 9)) (out 9) .vip ∧ row1 (out 8) = row1 (out 9)) ∧
+    (Alike (into 7) (into 8) ∧ SameKept (into 7) (into 8) ∧
+      trig1 (either (into 7)) (into 7) .vip ≠ trig1 (either (into 8)) (into 8) .vip ∧
+      row1 (into 7) = row1 (into 8)) := by
+  unfold Alike SameKept; exact ⟨by decide, by decide⟩
+
+/-- Rival ("sent" judged by the name alone): a Hook puts the hidden `vip` in the `note` that the clerk sent, and the
+clerk reads it. Neither value is the one sent, so the worlds agree on that bit too. -/
+theorem sent_by_name_breaks :
+    let w (vip : ℕ) : Wrt MF ℕ := ⟨some (rec3 0 vip 4), rec3 0 vip vip, blind, noName, setNote, true⟩
+    let byName (w : Wrt MF ℕ) : Note MF := noteBy (fun g => !w.mask w.new g || (w.given g).isSome) w
+    Alike (w 6) (w 7) ∧ SameKept (w 6) (w 7) ∧
+    trig1 (byName (w 6)) (w 6) .note = some (.pair .changed (.val (some 6))) ∧
+    trig1 (byName (w 7)) (w 7) .note = some (.pair .changed (.val (some 7))) ∧ row1 (w 6) = row1 (w 7) := by
+  unfold Alike SameKept; decide
+
+/-- A JSON value of two members (0: the member is absent). -/
+structure Json where
+  a : ℕ
+  b : ℕ
+  deriving DecidableEq
+
+/-- A patch of it: a member left out keeps the stored one (RFC 7396). -/
+def mergeJ (base p : Json) : Json := ⟨if p.a = 0 then base.a else p.a, if p.b = 0 then base.b else p.b⟩
+
+/-- Rival ("sent" judged against the record before the Hook): the patch of a JSON field is merged into the stored value,
+so that record holds members the clerk never sent. Compared with it the entry is kept, and the clerk reads the hidden
+member; compared with the member of the body it is hidden. -/
+theorem compare_with_merged_breaks :
+    let made (b : ℕ) : Rec MF Json := fun _ => some (mergeJ ⟨0, b⟩ ⟨1, 0⟩)
+    let w (b : ℕ) : Wrt MF Json :=
+      ⟨some fun _ => some ⟨0, b⟩, made b, fun _ _ => true, fun _ => false, fun _ => some (some ⟨1, 0⟩), true⟩
+    let byMade (b : ℕ) : Note MF := noteBy (fun g => ((w b).given g).isSome && made b g == (w b).new g) (w b)
+    Alike (w 8) (w 9) ∧ SameKept (w 8) (w 9) ∧
+    trig1 (byMade 8) (w 8) .note = some (.pair .changed (.val (some ⟨1, 8⟩))) ∧
+    trig1 (byMade 9) (w 9) .note = some (.pair .changed (.val (some ⟨1, 9⟩))) ∧
+    row1 (w 8) .note = some .whole ∧ row1 (w 9) .note = some .whole := by
+  unfold Alike SameKept; decide
+
+/-- Rival ("sent" judged on core's record where the database makes the value): core's record holds the `note` that the
+body repeats, and the column is computed as the row is stored. The row takes the column, so core must compare with what
+is stored, and a Generated field is never "sent". -/
+theorem compare_before_store_breaks :
+    let core : Rec MF ℕ := rec3 1 7 5
+    let w (v : ℕ) : Wrt MF ℕ := ⟨some (rec3 0 7 5), rec3 1 7 v, whileNew, noName,
+      fun g => if g = .vip then none else some (core g), true⟩
+    let byCore (w : Wrt MF ℕ) : Note MF := noteBy (fun g => !w.mask w.new g || w.given g == some (core g)) w
+    Alike (w 8) (w 9) ∧ SameKept (w 8) (w 9) ∧
+    trig1 (byCore (w 8)) (w 8) .note ≠ trig1 (byCore (w 9)) (w 9) .note ∧ row1 (w 8) = row1 (w 9) := by
+  unfold Alike SameKept; decide
+
+/-- Control (`own`): the write a Hook makes for the actor, of a record of its own, with the hidden `vip` in `note`. The
+actor sent none of it. Taken for the actor's own body it is told to them; z0 leaves the row of today. -/
+theorem inner_write_breaks :
+    let w (own : Bool) (vip : ℕ) : Wrt MF ℕ := ⟨none, rec3 0 0 vip, blind, noName,
+      fun g => some (rec3 0 0 vip g), own⟩
+    row1 (w true 6) .note = some (.one (some 6)) ∧ row1 (w true 7) .note = some (.one (some 7)) ∧
+    row1 (w false 6) = row1 (w false 7) ∧ row1 (w false 6) .note = some .whole := by
+  decide
+
+/-- Control (`hid`): a mask that hides a field from EVERY reader and is told to core as the writer's own (the value of a
+setting declared redacted, on a row stamped open). Today it is in the list `hidden`. Were it not one of the names hidden
+from everybody, the value sent would be kept for every reader of the trail. -/
+theorem everyones_mask_breaks :
+    let every : Rec MF ℕ → MF → Bool := fun _ g => g == .note
+    let w (hid : MF → Bool) : Wrt MF ℕ := ⟨none, rec3 0 0 5, every, hid, fun g => some (rec3 0 0 5 g), true⟩
+    row0 (w noName) .note = some .whole ∧ row1 (w noName) .note = some (.one (some 5)) ∧
+    row1 (w (· == .note)) .note = some .whole ∧ row1 (w (· == .note)) .name = some (.one (some 0)) := by
+  decide
+
+/-- What another reader of the trail reads from now on: the value that a writer sent to a record kept from them. The
+field is none of the table's names. -/
+theorem others_read_what_was_sent :
+    let rows : List ((Rec MF ℕ → Bool) × (MF → Bool)) := [(fun r => r .name == some 0, fun g => g != .vip)]
+    let w : Wrt MF ℕ := ⟨some (rec3 1 7 4), rec3 1 8 5, rowsMask rows, tableNames rows, setNote, true⟩
+    tableNames rows .vip = true ∧ tableNames rows .note = false ∧
+    row0 w .note = some .whole ∧ row1 w .note = some (.pair .changed (.val (some 5))) ∧
+    row1 w .vip = some .whole := by
+  decide
 
 end Z0laws.MaskWrite
