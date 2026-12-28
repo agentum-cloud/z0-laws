@@ -1328,12 +1328,13 @@ theorem readings_agree {P : Txt → Prop} {ρ ρ' : Txt → Txt} (hρ : Reads P 
   · simp [Atm.judge, hb]
 
 /-- What the two saves say, by cases: `$actor.id` beside an edge, alone and in a list written out, an int with a decimal and a stamp
-in `$actor.via` were taken; a stamp with an edge, a stamp in a list of edges written out, and `$actor.id` or
+in `$actor.via` were taken, and a stamp with a list whose kind nothing says; a stamp with an edge, a stamp in a list of edges written out, and `$actor.id` or
 another text with a list input of edges, or the other way round, were not and are not; the two new forms are taken. -/
 theorem save_cases :
     let took (a : Atm) := (a.tookBefore, a.takes Atm.tookBefore)
     took ⟨false, false, .of .ref, .actorId⟩ = (true, true) ∧ took ⟨true, false, .of .ref, .actorId⟩ = (true, true) ∧
       took ⟨false, false, .of .int, .of .decimal⟩ = (true, true) ∧ took ⟨true, true, .stamp, .of .text⟩ = (true, true) ∧
+      took ⟨true, true, .stamp, .of .none_⟩ = (true, true) ∧
       took ⟨false, false, .stamp, .of .ref⟩ = (false, false) ∧ took ⟨true, false, .stamp, .of .ref⟩ = (false, false) ∧
       took ⟨true, true, .actorId, .of .ref⟩ = (false, false) ∧ took ⟨true, true, .of .text, .of .ref⟩ = (false, false) ∧
       took ⟨true, true, .of .ref, .actorId⟩ = (false, false) ∧ took ⟨true, true, .of .ref, .of .text⟩ = (false, false) ∧
