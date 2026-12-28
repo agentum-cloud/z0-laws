@@ -78,8 +78,10 @@ Laws.
 * Whose vote it is, where a count tests `created_by in people` (`countedVotes`, `Tok.stamp`). `counted_vote_is_a_members`: with
   the kind left out a counted vote bears the name of one of the people, and may be their agent's. `counted_own_vote_is_a_persons`:
   with `created_kind eq person` beside it, it was given with a person's token that descends from no other kind.
-  `flow_vote_is_nobodys`: a run's vote is in neither count. Witness and control `agent_votes_for_its_person`; control
-  `flow_hides_who_started_it` (an allow row on `created_by not_in people` admits what a flow of theirs wrote).
+  `flow_vote_is_nobodys`: a run's vote is in neither count. `persons_outside_wrote`: an allow row "no member wrote it" with
+  `created_kind eq person` beside it. Witness and control `agent_votes_for_its_person`; controls `flow_hides_who_started_it`
+  (without the kind such a row admits what a flow of theirs wrote, and with `ne service` what a standing agent of theirs
+  wrote), `delegated_person_votes_for_her` (a person's token delegated to another person bears the first one's name).
 * `approve_needs_person`: under the person-only rows at every `actions`, for every mode and WITH OR WITHOUT the
   separation ceiling, in every accepted run every decision `actions` names was made with a person's token; an agent
   never approves, a service counts as no approver, where the row names approve.
@@ -182,7 +184,9 @@ parameters), never a file, a clock or the database; the shipped templates' defau
 (`z0/person-only`), the approver apart from the writers under `z0/four-eyes`, keys minted only under a person's token
 and never declared person (`z0/keys`), a person to confirm a high-impact setting (`z0/settings-approval`); the issuer runs a
 flow under an unknown token as `unknown`, never `service`; a write by an agent records `created_by` = the person its token names and
-`via` = the agent (`Tok.stamp`), a run's write its flow's own id, which no person has; the root keeps the `writers` set (actor and whole chain of every write) and a column `solo_of`, set
+`via` = the agent (`Tok.stamp`), a run's write its flow's own id, and a standing agent's its own, which no person has; no person's
+token is delegated to another person (`delegated_person_votes_for_her`); the root keeps the `writers` set
+(actor and whole chain of every write) and a column `solo_of`, set
 to the person by an agent's create instructed by that person and cleared by any other write, in the UPDATE that
 appends to `writers`; with the ceiling on, the approve rule refuses an approver in `writers` unless it is `solo_of`
 and the agents' recorded writes (without that person) do not name it; an agent's grant is a child of its person's
@@ -558,7 +562,8 @@ theorem counted_vote_is_a_members (es : List TEv) (s : TS) (h : trun tz0 [] es =
     exact .inr ⟨by rw [this], i, j, u, hi, h1, h2, h3, by rw [this]; exact h4⟩
 
 /-- **counted_own_vote_is_a_persons.** With `created_kind eq person` beside it: each counted vote bears the name of one of the
-people and was given with a person's token, and no token that it descends from is an agent's, a service's or unknown. -/
+people and was given with a PERSON'S TOKEN, and no token that it descends from is an agent's, a service's or unknown. That it is
+that person's own token is an assumption (`delegated_person_votes_for_her`). -/
 theorem counted_own_vote_is_a_persons (es : List TEv) (s : TS) (h : trun tz0 [] es = some s) (people : List Nat) (t : Tok)
     (ht : t ∈ countedVotes true people s) :
     t.stamp ∈ people ∧ t.kind = .person ∧
@@ -586,27 +591,57 @@ theorem flow_vote_is_nobodys (s s' : TS) (i c : Nat) (hs : tstep tz0 s (.run i c
   rw [List.mem_singleton.1 h1] at h2
   exact hc h2
 
-/-- Ana's session (0), her agent (1), a flow (11) run under her session (2), Bob's session (3), his agent (4). -/
-def voters : List TEv := [.login 1, .consent 0 7, .run 0 11, .login 2, .consent 3 8]
+/-- `created_by not_in people`, of a write made with this token. -/
+def notByThem (people : List Nat) (t : Tok) : Option Bool :=
+  Intersects.knot (Intersects.inBy (fun x u => decide (x = u)) (some t.stamp) (some people))
 
-/-- Witness, and the control that leaves the kind out. The group is Ana (1). Of five votes, hers and her agent's bear her name; with
+/-- **persons_outside_wrote.** An allow row "no member wrote it", `created_by not_in people`, with `created_kind eq person` beside
+it: what it admits was written with a person's token under a name that is not on the list, and by no agent, service or run,
+nor by a token that descends from one. -/
+theorem persons_outside_wrote (es : List TEv) (s : TS) (h : trun tz0 [] es = some s) (people : List Nat) (i : Nat) (t : Tok)
+    (hi : s[i]? = some t) (hn : notByThem people t = some true) (hk : t.kind = .person) :
+    t.stamp ∉ people ∧ t.how ≠ .run ∧ ∀ (j : Nat) (u : Tok), Anc s i j → s[j]? = some u → u.kind = .person := by
+  refine ⟨?_, fun e => ?_, fun j u ha hj => ?_⟩
+  · simp only [notByThem, Intersects.knot, Intersects.inBy, Option.bind_some, Option.map_some, Option.some.injEq,
+      Bool.not_eq_true', List.any_eq_false, decide_eq_true_eq] at hn
+    exact fun hm => hn _ hm rfl
+  · rcases person_token_origin es s h i t hi hk with ⟨h1, -⟩ | ⟨h1 | h1, -⟩ | ⟨h1, -⟩ <;> rw [e] at h1 <;> cases h1
+  · by_contra hc
+    exact (kind_narrowing_only es s h i j t u ha hi hj).2 hc hk
+
+/-- Ana's session (0), her agent (1), a flow (11) run under her session (2), Bob's session (3), his agent (4), and a standing agent
+(12) that Ana set to work (5): it acts under its own id, and names no person. -/
+def voters : List TEv := [.login 1, .consent 0 7, .run 0 11, .login 2, .consent 3 8, .delegate 0 .agent 12]
+
+/-- Witness, and the control that leaves the kind out. The group is Ana (1). Of six votes, hers and her agent's bear her name; with
 the kind, hers alone. "At least one yes of the group" where ONLY her agent said yes: met without the kind, though no person
-said yes, and not met with it. The vote of the flow that she started is in neither. -/
+said yes, and not met with it. The vote of the flow that she started, and of the standing agent, is in neither. -/
 theorem agent_votes_for_its_person :
     (trun tz0 [] voters).map (fun s => ((countedVotes false [1] s).map Tok.kind, (countedVotes true [1] s).map Tok.kind)) =
         some ([.person, .agent], [.person]) ∧
       (trun tz0 [] voters).map (fun s => ((countedVotes false [1] ((s.drop 1).take 1)).length,
         (countedVotes true [1] ((s.drop 1).take 1)).length)) = some (1, 0) ∧
-      (trun tz0 [] voters).map (fun s => (countedVotes false [1] ((s.drop 2).take 1)).length) = some 0 := by
+      (trun tz0 [] voters).map (fun s => ((countedVotes false [1] ((s.drop 2).take 1)).length,
+        (countedVotes false [1] (s.drop 5)).length)) = some (0, 0) := by
   decide
 
-/-- Control ("no member of the group wrote it", `created_by not_in people`, in an allow row): Ana is the group. What her agent
+/-- Controls ("no member of the group wrote it", `created_by not_in people`, in an allow row): Ana is the group. What her agent
 wrote bears her name and is refused. What the flow that she started wrote is admitted, and she could approve it: the stamp of a
-run does not say who started it. Such a row wants `created_kind ne service` beside it, or the ids of the flows. -/
+run does not say who started it. `created_kind ne service` beside it keeps the run out and still admits what her standing
+agent wrote. `created_kind eq person` admits what Bob wrote, and nothing else (`persons_outside_wrote`). -/
 theorem flow_hides_who_started_it :
-    let notByThem (t : Tok) := Intersects.knot (Intersects.inBy (fun x u => decide (x = u)) (some t.stamp) (some [1]))
-    (trun tz0 [] voters).map (fun s => s.map notByThem) =
-      some [some false, some false, some true, some true, some true] := by
+    let row (beside : Kind → Bool) (t : Tok) := notByThem [1] t == some true && beside t.kind
+    (trun tz0 [] voters).map (fun s => s.map (row fun _ => true)) = some [false, false, true, true, true, true] ∧
+      (trun tz0 [] voters).map (fun s => s.map (row (· != .service))) = some [false, false, false, true, true, true] ∧
+      (trun tz0 [] voters).map (fun s => s.map (row (· == .person))) = some [false, false, false, true, false, false] := by
+  decide
+
+/-- Control (the assumption of "her own vote"): Ana's front end (a code, 1) holds a person's token that names her; delegated as a
+person's to Bob (2), it votes under her name with the kind person. An issuer that delegates no person's token to another
+person has no such vote. -/
+theorem delegated_person_votes_for_her :
+    (trun tz0 [] [.login 1, .code 0 7 .person, .delegate 1 .person 2]).map (fun s =>
+      (countedVotes true [1] (s.drop 2)).map fun t => (t.actor, t.stamp, t.kind)) = some [(2, 1, .person)] := by
   decide
 
 /-- Non-vacuity: Bob (2) delegates his person session to a token he narrows to kind agent: an agent that names no
