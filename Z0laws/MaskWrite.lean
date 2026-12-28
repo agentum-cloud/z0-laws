@@ -216,7 +216,8 @@ that, side by side:
 * the NEW value is kept where the writer sees the new image, or gave the value that is stored: a member of the body as
   sent, or what the declared action sets its field to;
 * the OLD value is kept where the writer sees the old image;
-* the names hidden from everybody (`hid`: the table's names, Secret, Digest, redacted) lose both sides, as before;
+* the names hidden from everybody (`hid`: the table's names, Secret, Digest, redacted) lose both sides, as before. The
+  table's names are what some row that reads leaves out, and every field where no row reads the resource;
 * a write that is not the writer's own (`own`: no actor, a handler's, one made for an outer write) is as before.
 
 Model. `Wrt` is one committed write: the image before, the image STORED (whatever a Hook made of it), the mask, `hid`,
@@ -232,26 +233,32 @@ Laws.
   that, and whether each value given is the one stored: the one thing that is new. With no Hook that is known from the
   request, and nothing is new (`no_hook_names_alone`).
 * `others_as_today`: a field hidden from everybody is `{"changed":true}`, as today; so is a write not the writer's own.
-* `off_the_table_is_the_record`: of any other field the rows hide the whole record or nothing. So what other readers of
-  the trail read from now on is a value of a RECORD kept from its writer, never one of a field that a rule's list
-  leaves out (`others_read_what_was_sent` is the case).
+* `off_the_table_is_the_record`: of any other field some row reads the resource, and the rows hide the whole record or
+  nothing. So what other readers of the trail read from now on is a value of a RECORD that the rules keep from its
+  writer, never one of a field that a row's list leaves out (`others_read_what_was_sent` is the case), nor one of a
+  resource that no row reads (`read_by_nobody_breaks`). A record that a deny row keeps from everybody is no such
+  resource: a value sent to it is in the trail (`denied_to_all_is_kept`);
 * `keeps_what_was_asked`, `sides_apart`: a create has every value sent, an approval both sides of its status, a blind
   patch the new side; no entry says less than today's.
 * `release_pairs`: the old trigger under the new program, and the new trigger under the old one, write today's row.
 
 What is told, to a writer who may read the rows of their own writes and not the record:
 * the names that changed, hence that a value sent equals the one stored (no entry), today too (`equal_is_told_today`);
-* that a Hook made another value of the one sent (the entry is hidden): new (`hook_bit_is_new`). It is one bit for each
-  field sent and each write. A Hook that decides by a hidden value whether to replace what was sent answers so a
-  question about it at each write. A patch of a JSON field does the same with no Hook, for it is merged (`newR` has no
-  such field): the bit tells that the stored value had members the patch did not send;
+* whether the value given is the one stored (the entry is hidden where it is not): new. It is one bit for each field
+  given and each write:
+  - a Hook made another value of the one sent (`hook_bit_is_new`). A Hook that decides by a hidden value whether to
+    replace what was sent answers so a question about it at each write;
+  - the Default of a field that a create left out did not stand, where Defaults are counted (item 12);
+  - a patch of a JSON field was merged into a value with members that it did not name (`newR` has no such field), with
+    no Hook at all. It is kept exactly when the stored value has no other member, so a few patches find their names;
 * which fields every reader is refused, today too. `Alike` has `hid` equal: where it follows the record (a stamp
   `redacted`), the row tells that stamp.
 
 Rivals refuted: `no_mask_breaks` (the writer's mask dropped), `one_seen_both_kept_breaks` (both sides kept when one is
 seen, either way round), `sent_by_name_breaks` ("sent" by the name alone), `compare_with_merged_breaks` (compared with
 the record before the Hook: a patch of a JSON field is merged into the hidden value), `compare_before_store_breaks`
-(compared before the database makes the value). Controls: `inner_write_breaks` (`own`), `everyones_mask_breaks` (`hid`).
+(compared before the database makes the value). Controls: `inner_write_breaks` (`own`), `everyones_mask_breaks` and
+`read_by_nobody_breaks` (`hid`), `hookset_default_breaks` (`given`).
 Witness: `trail_witness`.
 
 What it does NOT say: who may read the trail; another program that acts for the same person with less sight and reads
@@ -261,13 +268,17 @@ leaves; what a client's own code, acting as the person, puts in a body.
 The world the Go must make true.
 12. `given` is the body as the client sent it, in canonical form, with the field a declared action sets: the member
     itself, never the record made of it. It is compared by `SameValue` with the record handed to the store, after the
-    last Hook. A field the database makes (Generated) is never given. A Default the write filled in may be counted as
-    given only where the caller reads it in the published description: the laws hold for any `given` that is made of the
-    request and of what is published.
-13. `own` is false for a write with no actor, under a handler's mark, or made for an outer one (a Hook's Writer, a
-    cascade, a step): their values are not the actor's, and the mask may be the handler's.
+    last Hook.
+    - `new` is the image STORED. The two are one but for a field the database makes (Generated), which is never given,
+      and for a field that a `BEFORE` trigger of the application rewrites: assumed, there is none that is not declared
+      Generated. Were there one, the comparison would say "as sent" and the row would show what the trigger made.
+    - The Default of a field that a create leaves out counts as given: the published description has it. Not that of a
+      field no client may send (HookSet, Generated, made by z0; `hookset_default_breaks`), nor a Default of a replace.
+13. `own` is false for a write with no actor (an anonymous visitor has none), under a handler's mark, or made for an
+    outer one (a Hook's Writer, a cascade): their values are not the actor's, and the mask may be the handler's. A step
+    of a flow is the flow's own write: the flow is its actor and its body is what the flow sends.
 14. Every mask that is not made of the rows, and hides a field from every reader, is in `hid`, on both images: the value
-    of a setting declared redacted, whatever the stamp of its row.
+    of a setting declared redacted, where the stamp of its row does not say so.
 15. `hidden` is announced as before, whole; the two lists beside it hold no name of `hid`; a trigger that finds none
     keeps no side. An entry that keeps no side is `{"changed":true}`, never a pair of two.
 -/
@@ -1151,21 +1162,27 @@ it shows). -/
 def rowsMask (rows : List ((Rec F V → Bool) × (F → Bool))) (r : Rec F V) (g : F) : Bool :=
   !rows.any fun a => a.1 r && a.2 g
 
-/-- The table's names: what some allow row leaves out. -/
-def tableNames (rows : List ((Rec F V → Bool) × (F → Bool))) (g : F) : Bool := rows.any fun a => !a.2 g
+/-- The table's names: what some allow row of a get or a list leaves out, and every field where there is no such row. -/
+def tableNames (rows : List ((Rec F V → Bool) × (F → Bool))) (g : F) : Bool :=
+  rows.isEmpty || rows.any fun a => !a.2 g
 
 omit [DecidableEq V] in
-/-- Of a field that is none of the table's names, the rows hide the whole record or nothing. So what a reader of the
-trail reads now and did not before is a value of a record kept from the WRITER, never one of a field that a row's list
-leaves out. -/
-theorem off_the_table_is_the_record (rows : List ((Rec F V → Bool) × (F → Bool))) (r : Rec F V) (g : F)
-    (h : tableNames rows g = false) : rowsMask rows r g = !rows.any fun a => a.1 r := by
+/-- Of a field that is none of the table's names, some row reads the resource, and the rows hide the whole record or
+nothing. So what a reader of the trail reads now and did not before is a value of a record that the rules keep from its
+WRITER, of a resource that they let somebody read, and never one of a field that a row's list leaves out. -/
+theorem off_the_table_is_the_record (rows : List ((Rec F V → Bool) × (F → Bool))) (g : F)
+    (h : tableNames rows g = false) :
+    rows ≠ [] ∧ ∀ r, rowsMask rows r g = !rows.any fun a => a.1 r := by
+  simp only [tableNames, Bool.or_eq_false_iff] at h
+  refine ⟨fun e => by simp [e] at h, fun r => ?_⟩
+  have h2 := h.2
+  clear h
   induction rows with
   | nil => rfl
   | cons a l ih =>
-    simp only [tableNames, List.any_cons, Bool.or_eq_false_iff, Bool.not_eq_false'] at h
-    have := ih h.2
-    simp only [rowsMask, List.any_cons, h.1, Bool.and_true, Bool.not_or] at this ⊢
+    simp only [List.any_cons, Bool.or_eq_false_iff, Bool.not_eq_false'] at h2
+    have := ih h2.2
+    simp only [rowsMask, List.any_cons, h2.1, Bool.and_true, Bool.not_or] at this ⊢
     rw [this]
 
 /-- Rule: "it keeps what was asked", for a writer's own write and a field that is hidden from nobody by name. A create
@@ -1256,6 +1273,18 @@ theorem hook_bit_is_new :
     Alike (w 5) (w 6) ∧ row0 (w 5) = row0 (w 6) ∧
     row1 (w 5) .note = some (.pair .changed (.val (some 5))) ∧ row1 (w 6) .note = some .whole ∧
     row1 (w 6) = row1 (w 7) := by
+  unfold Alike; decide
+
+/-- Control (which Default counts as given): `vip` is a flag that no client may send; its Default is 0, and a Hook sets
+it by a rule of its own. The clerk creates a record and sends no `vip`. With the Default counted as given, their row
+tells what the Hook decided; z0 counts it for no field that a client may not send, and gives one row. -/
+theorem hookset_default_breaks :
+    let sent : Body MF ℕ := fun g => if g = .vip then none else some (rec3 0 0 5 g)
+    let filled : Body MF ℕ := fun g => some (rec3 0 0 5 g)
+    let w (given : Body MF ℕ) (flag : ℕ) : Wrt MF ℕ := ⟨none, rec3 0 flag 5, blind, noName, given, true⟩
+    Alike (w filled 0) (w filled 1) ∧ row0 (w filled 0) = row0 (w filled 1) ∧
+    row1 (w filled 0) .vip = some (.one (some 0)) ∧ row1 (w filled 1) .vip = some .whole ∧
+    row1 (w sent 0) = row1 (w sent 1) := by
   unfold Alike; decide
 
 /-- Rival (the writer's mask dropped whole): the clerk reads in their own row the old value of what they patched. Two
@@ -1356,6 +1385,25 @@ theorem others_read_what_was_sent :
     tableNames rows .vip = true ∧ tableNames rows .note = false ∧
     row0 w .note = some .whole ∧ row1 w .note = some (.pair .changed (.val (some 5))) ∧
     row1 w .vip = some .whole := by
+  decide
+
+/-- Control (the table's names are not the lists alone): a resource that some may write and no row reads. The lists
+leave nothing out, so by them alone every value sent stands in the trail; z0 leaves the row of today. -/
+theorem read_by_nobody_breaks :
+    let rows : List ((Rec MF ℕ → Bool) × (MF → Bool)) := []
+    let lists : MF → Bool := fun g => rows.any fun a => !a.2 g
+    let w (hid : MF → Bool) : Wrt MF ℕ :=
+      ⟨none, rec3 0 0 5, rowsMask rows, hid, fun g => some (rec3 0 0 5 g), true⟩
+    row1 (w lists) .note = some (.one (some 5)) ∧ (∀ g, row1 (w (tableNames rows)) g = some .whole) ∧
+    row1 (w (tableNames rows)) = row0 (w (tableNames rows)) := by
+  decide
+
+/-- What stays open: some row reads the resource, and a deny row keeps this record from everybody (here: `name` is 0).
+No name is hidden from every reader, so the value sent is in the trail. -/
+theorem denied_to_all_is_kept :
+    let rows : List ((Rec MF ℕ → Bool) × (MF → Bool)) := [(fun r => r .name != some 0, fun _ => true)]
+    let w : Wrt MF ℕ := ⟨none, rec3 0 0 5, rowsMask rows, tableNames rows, fun g => some (rec3 0 0 5 g), true⟩
+    rowsMask rows w.new .note = true ∧ row0 w .note = some .whole ∧ row1 w .note = some (.one (some 5)) := by
   decide
 
 end Z0laws.MaskWrite
