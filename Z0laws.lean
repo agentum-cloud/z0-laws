@@ -32,6 +32,7 @@ import Z0laws.Approval
 import Z0laws.Kinds
 import Z0laws.FirstRules
 import Z0laws.Origin
+import Z0laws.Duties
 import Z0laws.Seams
 import Z0laws.Files
 import Z0laws.Flow

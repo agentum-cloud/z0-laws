@@ -33,7 +33,8 @@ v0.10 is `start (form b) p`, of the program as it was built (`v10` in the runs).
 that is handed to a start is one of both. There the table a program means for a resource is the application's when it has one,
 else the declaring module's (`ownTab`), and one that only another module has is foreign; of `p.given` that is `platTab`, and
 none is foreign.
-A start (`start`) is one SERIALIZABLE transaction, or nothing (`none`: refused, all of it rolled back):
+The control part of a start (`start`) is one SERIALIZABLE transaction. A refusal rolls back that part.
+For the earlier business commit and the hold on people see `Kinds.Hold`.
 - no decision was ever made (`Ever` fails): the first install, every resource gets its table in force (`ownTab`);
 - else each resource that is new (`New`) gets its table in force; any other table is a draft at most
   (`draft`: the decision is made when there is no live one, the table in force stays);
@@ -54,9 +55,7 @@ Which release a law is of.
 - Of both, for any program that is handed to a start: the second list below, `own_only`, `first_rules_open`, `first_install` and
   `first_install_ready` among them. Up to v0.10 "the program" there is the one that was built, so they say that the
   application's table goes in force, that a foreign one is a draft and that every Need is asked.
-- Of `p.given` alone: the first list below. It waits for the code that takes no table from a program: until then no line of code
-  is of these laws, and code that takes the application's tables does the contrary of `platform_only`. The code may take the
-  Needs of `p.given` before its tables: `others_need_never_refuses` and `others_need_waits` are then of it already.
+- Of `p.given` alone: the first list below.
 - Up to v0.10 alone: the last heading.
 
 Laws of `p.given`, `p` any program. "Installed" is `Ever`: some decision was ever made.
@@ -166,9 +165,13 @@ The world the implementation must make true.
    application's type says. Whether a module is the platform's is told by a type that nothing outside the platform can
    name, and never by a name or by a word of the module (`trusted_module_opens`); so for the handler of a Need, which is of the
    module that brings it. A module of the platform gives whole tables, for the resources it declares, and no rows for a table
-   of another, and its flows call its own resources alone. A table that names a flow is saved with the id of the live flow that
-   has the name, whoever made it, and nothing here proves that it is the module's: the start checks that it is, or says that it
-   is not.
+   of another, and its flows call its own resources alone. For a table naming a platform flow, see
+   `Binding.bound`. Persist the module key and fresh id together on installation. Never reuse an id.
+   Check the declaring module's key against the trusted slot catalogue. Neither comes from the table.
+   Never reassign a slot. Refuse a disagreement with an earlier binding. Lock the evidence and flow while
+   binding, including on retry. For older flows check every version against the exact definitions
+   shipped for that slot and its start stamp. Report missing or ambiguous evidence, keep the running
+   versions and require explicit reconciliation.
 7. A decision is made only for a resource the program serves; so a decision outside `known` is the older release's.
 8. The first table of a resource of core, by a first install and by a hand-over, is core's own (`handover_core_alone`). One
    that a program up to v0.10 had put in its place is in force until then, and is replaced: the owner is told before. On the way
@@ -197,6 +200,8 @@ structure Mod (R T : Type) where
   seed : R → Option T := fun _ => none
   /-- It is one of the platform's own, by its type: no name it is given makes it one. -/
   plat : Bool
+  /-- Trusted module identity, independent of the tables and their references. -/
+  key : Option Nat := none
 
 /-- A handler's Need: a resource, and whether a table admits what the handler does there (any function). -/
 structure Need (R T : Type) where
@@ -979,7 +984,7 @@ def Prog.given (p : Prog R T) : Prog R T :=
     mods := p.mods.map fun m => { m with seed := p.platTab }
     needs := p.needs.filter (·.plat)
     seedFor := Kinds.ownedBy 1
-    jd := Kinds.jall }
+    jd := Kinds.platformUser }
 
 omit [Fintype R] in
 theorem platTab_iff {p : Prog R T} {r : R} {t : T} : p.platTab r = some t ↔
@@ -1244,10 +1249,10 @@ def after (g : Cfg) (es : List E) (r : Fin 4) : Option (Option Nat) :=
 def fn (l : List (Fin 4 × Nat)) (r : Fin 4) : Option Nat := (l.find? fun x => x.1 = r).map (·.2)
 
 /-- The module, with the tables `l`. -/
-def identity (l : List (Fin 4 × Nat)) : Mod (Fin 4) Nat := { decl := [1, 2], seed := fn l, plat := true }
+def identity (l : List (Fin 4 × Nat)) : Mod (Fin 4) Nat := { decl := [1, 2], seed := fn l, plat := true, key := some 1 }
 /-- A module that declares `d`, with the tables `l`. -/
 def part (l : List (Fin 4 × Nat)) (d : List (Fin 4)) : Mod (Fin 4) Nat := { decl := d, seed := fn l, plat := true }
-def other (l : List (Fin 4 × Nat)) : Mod (Fin 4) Nat := { decl := [3], seed := fn l, plat := true }
+def other (l : List (Fin 4 × Nat)) : Mod (Fin 4) Nat := { decl := [3], seed := fn l, plat := true, key := some 2 }
 
 /-- The application with its own table 10, the tables `app` for others' resources, and the modules `ms`. -/
 def prog (app : List (Fin 4 × Nat)) (ms : List (Mod (Fin 4) Nat)) : Prog (Fin 4) Nat :=
@@ -1720,4 +1725,303 @@ theorem foreign_draft_waits :
     after design [nobody (p [(1, 21)]), v10 (q [(1, 21)]), .api 1 ⟨true, some 5⟩, v10 (q [(1, 21)])] 1 = some (some 5) ∧
     after (before true) [nobody (p [(1, 21)])] 1 = some (some 21) := by decide
 
+/-! ## The current owner lookup and platform flow references -/
+
+omit [Fintype R] in
+/-- A fresh set is recorded if the lock-out check passes. This proves only the history entry.
+In this example platformUser admits every create by reduction. -/
+theorem owner_create (p : Prog R T) (A I N : List Nat) (d : DS) (ha : A ≠ [])
+    (fresh : A ∉ d.hist) (ok : (Kinds.ownedBy 1 I).mr.sat Kinds.fz0 d.fs.pop = true) :
+    (declare p.given A I N d).map (·.hist) = some (d.hist ++ [A]) := by
+  simp [declare, ha, Prog.given, dstep, dz0, Kinds.DEng.key, Kinds.DEng.judged,
+    fresh, Kinds.platformUser, ok, show (Kinds.ownedBy 1 []).rows = [true] from rfl]
+
+namespace Binding
+
+/-- One platform flow per module slot. Deleted ids stay allocated. -/
+structure Flow where
+  name : Nat
+  title : Nat
+  body : Nat
+  active : Option Nat
+  live : Bool := true
+  source : Option Nat := none
+deriving DecidableEq
+
+structure Registry where
+  rows : Nat → Option Flow
+  history : Nat → List Nat
+  running : List (Nat × Nat)
+  bindings : Nat → Option Nat := fun _ => none
+  /-- The trusted platform catalogue maps each slot to its declaring module key. -/
+  owner : Nat → Nat
+
+/-- A reviewed first installation. A restart or upgrade never calls this to fill in a gap. -/
+def install (s : Registry) (m i : Nat) (f : Flow) : Registry :=
+  if s.rows i = none ∧ s.history m = [] ∧ s.bindings m = none ∧ f.live = true then
+    { s with
+      rows := Function.update s.rows i (some { f with source := some m })
+      history := Function.update s.history m [i]
+      bindings := Function.update s.bindings m (some i) }
+  else s
+
+/-- The table's flow reference is a stable module slot. Read the table from the platform projection.
+A conflict returns no new reference. Existing pointers and runs are separate from this result. -/
+def resolve (s : Registry) (m : Nat) : Option Nat := do
+  let [i] := s.history m | none
+  let f ← s.rows i
+  guard (f.live && f.source == some m)
+  guard (s.bindings m = none ∨ s.bindings m = some i)
+  return i
+
+def bindTable (p : Prog R Nat) (r : R) (s : Registry) : Option Nat := do
+  let k ← p.given.seedTab r
+  let m ← p.declarer r
+  guard (m.key = some (s.owner k))
+  resolve s k
+
+theorem resolves (s : Registry) (k i : Nat) :
+    resolve s k = some i ↔ s.history k = [i] ∧
+      (s.bindings k = none ∨ s.bindings k = some i) ∧
+      ∃ f, s.rows i = some f ∧ f.live = true ∧ f.source = some k := by
+  cases h : s.history k with
+  | nil => simp [resolve, h]
+  | cons j js =>
+    cases js with
+    | cons => simp [resolve, h]
+    | nil =>
+      by_cases eq : j = i
+      · subst j
+        cases e : s.rows i with
+        | none => simp [resolve, h, e]
+        | some f =>
+          by_cases prior : s.bindings k = none ∨ s.bindings k = some i <;>
+            simp [resolve, h, e, guard, Option.bind_eq_some_iff, prior]
+      · cases e : s.rows j <;> simp [resolve, h, e, eq, Option.bind_eq_some_iff]
+
+omit [Fintype R] in
+/-- "A platform flow is bound by persisted provenance and a stable id."
+The resource declarer must own the referenced slot independently of its table. -/
+theorem bound (p : Prog R Nat) (r : R) (s : Registry) (i : Nat) :
+    bindTable p r s = some i ↔
+      ∃ m k f, p.declarer r = some m ∧ m.plat = true ∧ m.seed r = some k ∧
+        m.key = some (s.owner k) ∧ s.history k = [i] ∧
+        (s.bindings k = none ∨ s.bindings k = some i) ∧
+        s.rows i = some f ∧ f.live = true ∧ f.source = some k := by
+  rw [bindTable, given_seedTab]
+  constructor
+  · intro h
+    obtain ⟨k, hk, hi⟩ := Option.bind_eq_some_iff.mp h
+    obtain ⟨m, hm, hp, ht⟩ := platTab_iff.mp hk
+    by_cases key : m.key = some (s.owner k)
+    · have found : resolve s k = some i := by simpa [hm, key, guard] using hi
+      obtain ⟨hh, prior, f, hf⟩ := (resolves s k i).mp found
+      exact ⟨m, k, f, hm, hp, ht, key, hh, prior, hf⟩
+    · simp [hm, key, guard] at hi
+  · rintro ⟨m, k, f, hm, hp, ht, key, hh, prior, hf⟩
+    refine Option.bind_eq_some_iff.mpr ⟨k, platTab_iff.mpr ⟨m, hm, hp, ht⟩, ?_⟩
+    simpa [hm, key, guard] using (resolves s k i).mpr ⟨hh, prior, f, hf⟩
+
+/-- A start records a binding decision for the caller. It never republishes a flow. -/
+def review (s : Registry) (m : Nat) : Registry × Option Nat :=
+  match resolve s m with
+  | none => (s, none)
+  | some i => ({ s with bindings := Function.update s.bindings m (some i) }, some i)
+
+theorem repeated (s : Registry) (m : Nat) : review (review s m).1 m = review s m := by
+  cases h : resolve s m with
+  | none => simp [review, h]
+  | some i =>
+    let t := { s with bindings := Function.update s.bindings m (some i) }
+    have ht : resolve t m = some i := by
+      obtain ⟨hist, _, row⟩ := (resolves s m i).mp h
+      exact (resolves t m i).mpr ⟨hist, .inr (by simp [t]), row⟩
+    rw [show review s m = (t, some i) by simp [review, h, t]]
+    change review t m = _
+    rw [review, ht]
+    simp [t]
+
+/-- Conflicting evidence includes an earlier binding to another id, an
+absent or deleted row, and a missing or foreign source. -/
+def Conflict (s : Registry) (m : Nat) : Prop :=
+  (∀ i, s.history m ≠ [i]) ∨ ∃ i, s.history m = [i] ∧
+    ((∃ j, s.bindings m = some j ∧ j ≠ i) ∨
+      s.rows i = none ∨ ∃ f, s.rows i = some f ∧ (f.live = false ∨ f.source ≠ some m))
+
+theorem conflict (s : Registry) (m : Nat) (h : Conflict s m) : review s m = (s, none) := by
+  cases e : resolve s m with
+  | none => simp [review, e]
+  | some i =>
+    obtain ⟨hist, prior, f, row, live, source⟩ := (resolves s m i).mp e
+    unfold Conflict at h
+    grind
+
+/-- "Where the history is ambiguous, the active ids and the running versions stay, the new binding is withheld."
+Includes empty evidence, whatever the names, titles and definitions. -/
+theorem ambiguous (s : Registry) (m : Nat) (h : ∀ i, s.history m ≠ [i]) :
+    review s m = (s, none) := by
+  cases e : resolve s m with
+  | none => simp [review, e]
+  | some i => exact (h i ((resolves s m i).mp e).1).elim
+
+theorem installed (s : Registry) (m i : Nat) (f : Flow) (free : s.rows i = none)
+    (newSlot : s.history m = []) (fresh : s.bindings m = none) (live : f.live = true) :
+    resolve (install s m i f) m = some i ∧ install (install s m i f) m i f = install s m i f := by
+  constructor
+  · exact (resolves ..).mpr (by simp [install, free, newSlot, fresh, live])
+  · simp [install, free, newSlot, fresh, live]
+
+def invitation : Flow := ⟨1, 2, 3, some 5, true, some 11⟩
+def emptyRegistry : Registry := ⟨fun _ => none, fun _ => [], [], fun _ => none, fun k => if k = 11 then 1 else 2⟩
+def waiting : Registry := { install emptyRegistry 11 7 invitation with running := [(7, 4)] }
+
+def byName (s : Registry) (ids : List Nat) (name : Nat) : Option Nat :=
+  ids.find? fun i => (s.rows i).any fun f => f.live && f.name == name
+
+/-- The table is from a platform module, but its module does not own slot 11.
+Ignoring the module key would bind it. Ignoring prior evidence would replace 8. -/
+theorem conflicting_evidence :
+    let p := prog [] [other [(3, 11)]]
+    let stale := { waiting with bindings := Function.update waiting.bindings 11 (some 8) }
+    ((p.given.seedTab 3).bind (resolve waiting)) = some 7 ∧ bindTable p 3 waiting = none ∧
+    resolve waiting 11 = some 7 ∧ resolve stale 11 = none ∧
+    (review stale 11).1.bindings 11 = some 8 ∧ (review stale 11).1.running = [(7, 4)] ∧
+    ((review stale 11).1.rows 7).bind Flow.active = some 5 := by decide
+
+theorem restarts_and_collisions :
+    let renamed := { waiting with rows := Function.update waiting.rows 7 (some { invitation with name := 9 }) }
+    let gone := { waiting with rows := Function.update waiting.rows 7 (some { invitation with live := false }) }
+    let other := install gone 12 8 invitation
+    let conflict := { other with history := Function.update other.history 11 [7, 8] }
+    let foreign := install emptyRegistry 12 8 invitation
+    let p := prog [] [identity [(1, 11)]]
+    bindTable p 1 waiting = some 7 ∧ bindTable p 1 (review waiting 11).1 = some 7 ∧
+    (review (review waiting 11).1 11).1.bindings 11 = some 7 ∧
+    (review (review waiting 11).1 11).1.running = [(7, 4)] ∧
+    bindTable p 1 renamed = some 7 ∧ byName renamed [7] 1 = none ∧
+    bindTable p 1 other = none ∧ byName other [7, 8] 1 = some 8 ∧
+    bindTable p 1 foreign = none ∧ byName foreign [8] 1 = some 8 ∧
+    bindTable p 1 { foreign with history := Function.update foreign.history 11 [8] } = none ∧
+    bindTable p 1 { waiting with history := fun _ => [] } = none ∧
+    bindTable p 1 { waiting with rows := Function.update waiting.rows 7 (some { invitation with source := none }) } = none ∧
+    bindTable p 1 conflict = none ∧ (review conflict 11).1.running = [(7, 4)] ∧
+    ((review conflict 11).1.rows 8).bind Flow.active = some 5 := by
+  decide
+
+structure Version where
+  flow : Nat
+  byStart : Bool
+  definition : Nat
+
+/-- Exact definitions are interned without collisions. Count flows, not versions.
+The history includes every version and the release supplies the list for this slot. -/
+def candidates (versions : List Version) (shipped : List Nat) : List Nat :=
+  ((versions.filter fun v => v.byStart && shipped.contains v.definition).map (·.flow)).eraseDups
+
+/-- Recover a slot on an older installation with no recorded provenance.
+Only the source changes on the flow. Preserve the active and running versions. -/
+def recover (s : Registry) (k : Nat) (versions : List Version) (shipped : List Nat) : Registry :=
+  match candidates versions shipped with
+  | [i] =>
+    match s.rows i with
+    | some f =>
+      if f.live && f.source.isNone && (s.history k).isEmpty && (s.bindings k).isNone then
+        { s with rows := Function.update s.rows i (some { f with source := some k }),
+                 history := Function.update s.history k [i], bindings := Function.update s.bindings k (some i) }
+      else s
+    | none => s
+  | _ => s
+
+theorem unique_older (s : Registry) (k i : Nat) (vs : List Version) (defs : List Nat)
+    (f : Flow) (row : s.rows i = some f) (live : f.live = true) (old : f.source = none)
+    (empty : s.history k = []) (free : s.bindings k = none) :
+    resolve (recover s k vs defs) k = some i ↔ candidates vs defs = [i] := by
+  constructor
+  · intro h
+    have hist := ((resolves ..).mp h).1
+    unfold recover at hist
+    split at hist
+    · rename_i j hj
+      split at hist
+      · split at hist
+        · rw [hj]; simpa using hist
+        · simp [empty] at hist
+      · simp [empty] at hist
+    · simp [empty] at hist
+  · intro h
+    apply (resolves ..).mpr
+    simp [recover, h, row, live, old, empty, free]
+
+theorem no_unique_flow (s : Registry) (k : Nat) (vs : List Version) (defs : List Nat)
+    (h : ∀ i, candidates vs defs ≠ [i]) : recover s k vs defs = s := by
+  unfold recover
+  split
+  · rename_i i hi
+    exact (h i hi).elim
+  · rfl
+
+/-- A missing binding leaves the registry alone. The start still takes effect. -/
+def startBound (p : Prog R Nat) (a ids made : List Nat) (s : St R Nat) (r : R)
+    (reg : Registry) : Option (St R Nat × Registry × Option Nat) := do
+  let t ← start design p.given a ids made s
+  match t.inForce r, bindTable p r reg with
+  | some k, some i =>
+    if p.given.seedTab r = some k then return (t, (review reg k).1, some i)
+    else return (t, reg, none)
+  | _, _ => return (t, reg, none)
+
+theorem unbound (p : Prog R Nat) (a ids made : List Nat) (s t : St R Nat) (r : R)
+    (reg : Registry) (hs : start design p.given a ids made s = some t)
+    (missing : bindTable p r reg = none) :
+    startBound p a ids made s r reg = some (t, reg, none) := by
+  cases h : t.inForce r <;> simp [startBound, hs, h, missing]
+
+theorem started (p : Prog R Nat) (a ids made : List Nat) (s t : St R Nat) (r : R)
+    (reg next : Registry) (i : Nat) (h : startBound p a ids made s r reg = some (t, next, some i)) :
+    start design p.given a ids made s = some t ∧ bindTable p r reg = some i ∧
+    ∃ k, t.inForce r = some k ∧ next.bindings k = some i ∧ next.running = reg.running ∧
+      next.rows = reg.rows := by
+  obtain ⟨u, hs, h⟩ := Option.bind_eq_some_iff.mp h
+  split at h
+  · rename_i k j hk hj
+    split at h
+    · rename_i seed
+      have hr : resolve reg k = some j := by
+        obtain ⟨m, hm, _⟩ := platTab_iff.mp ((given_seedTab p r).symm.trans seed)
+        by_cases key : m.key = some (reg.owner k)
+        · simpa [bindTable, seed, hm, key, guard] using hj
+        · simp [bindTable, seed, hm, key, guard] at hj
+      cases h
+      exact ⟨hs, hj, k, hk, by simp [review, hr]⟩
+    · simp at h
+  · simp at h
+
+def older : Registry := { emptyRegistry with
+  running := [(7, 4)]
+  rows := fun i => if i = 7 ∨ i = 8 then some { invitation with source := none } else none }
+
+theorem upgrade_binding :
+    let p := prog [] [identity [(1, 11)]]
+    let v : Version := ⟨7, true, 3⟩
+    let upgrade := fun vs => recover older 11 vs [3, 4]
+    let go := fun reg => startBound p [1] [1] [] (empty Kinds.twoP) 1 reg
+    let good := upgrade [v, ⟨7, true, 4⟩, ⟨8, false, 3⟩, ⟨8, true, 9⟩]
+    let observe := fun reg => (go reg).map fun x => (x.1.inForce 1, x.2.1.bindings 11, x.2.2)
+    observe good = some (some 11, some 7, some 7) ∧
+    (go waiting).map (fun x => x.2.1.bindings 11) = some (some 7) ∧
+    observe (upgrade [v, ⟨8, true, 4⟩]) = some (some 11, none, none) ∧
+    observe (upgrade [⟨7, false, 3⟩]) = some (some 11, none, none) ∧
+    observe (upgrade [⟨7, true, 9⟩]) = some (some 11, none, none) ∧
+    good.running = [(7, 4)] ∧ (good.rows 7).bind Flow.active = some 5 := by decide
+
+/-- A unique match cannot revive a flow, replace its source or take an occupied slot. -/
+theorem recovery_conflicts :
+    let row := fun live source => { older with
+      rows := Function.update older.rows 7 (some { invitation with live, source }) }
+    let upgrade := fun reg => recover reg 11 [⟨7, true, 3⟩] [3]
+    (upgrade (row false none)).bindings 11 = none ∧
+    ((upgrade (row true (some 12))).rows 7).bind Flow.source = some 12 ∧
+    (upgrade { older with bindings := fun _ => some 8 }).bindings 11 = some 8 := by decide
+
+end Binding
 end Z0laws.FirstRules

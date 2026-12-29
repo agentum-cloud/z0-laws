@@ -2245,7 +2245,7 @@ keyed by resolved ids: a removed owner's re-created account makes an old declara
 (`drop` dropped: a removed owner's approval completes a change after the new set is in force), `absent_owner_refused`
 (the lock-out clause: a set whose owner is not present is refused and writes no history).
 
-The resolve's create of a new owner's `user` is judged by the app's shipped `WithSeed`
+The resolve's create of a new owner's `user` is judged by the identity module's own platform
 table of `user`, never by the live one the departing owner can edit (`Judge`: the shipped document and what admits a
 create; `DEng.shipped`). A declaration carries `N`, the addresses whose user the resolve CREATES (none when every
 address already has a user): the create is judged only when `N` is not empty, as in the Go (an existing user is no
@@ -2265,15 +2265,16 @@ D1. `z0_owner.owners` holds the DECLARED address set in ONE form (each address n
     same owners in another order or case writes nothing; a removed owner's account deleted and re-created, then an
     old replica's start with that owner, writes nothing. The normalization is part of the stored form (a change of it
     would arm every old set again): a test pins the stored form of a mixed-case address.
-D2. The insert comes FIRST; the resolution (`WithOwnerLookup`, `CreateUser`), the pre-hijack refusal, the lock-out
-    check and the versions follow it, all in ONE SERIALIZABLE transaction, retried on 40001. A refused start writes no
-    row (`dstep` answers `none`, the history unchanged); a row without its versions would burn the set: its retry is a
-    replay, with nothing put in force. The pre-hijack refusal reads ACCOUNT STATE, never the history: a new set is refused when a member is unverified AND holds any credential (a password, a passkey, a
-    session); a user the start created holds none and passes; no exemption for a member of an earlier `z0_owner` row.
-    Tests: a pre-hijacked address and a set whose tables fail the lock-out check leave no `z0_owner` row; `ann@`
-    declared, her account deleted, `ann@` re-created by a sign-up with a password, then a new set naming ann: refused,
-    no row; two concurrent starts of one new set write one row and one version per table (the loser gets 40001 at the
-    insert, the winner's row not in its snapshot, and its retry is a replay: one retry, then no write).
+D2. Control reads history first. For a new set, business finds or creates the people and commits.
+    Hold their rows FOR UPDATE in id order on business at READ COMMITTED, with an idle limit above the
+    start budget. Refuse a disabled account, a non-person or an unverified account with any credential.
+    Control declares at SERIALIZABLE, inserting z0_owner first, with the versions and lock-out check.
+    Ask again on the held connection just before control commits. On loss roll back and retry from history,
+    likewise on 40001. Release the locks after commit. If the held connection dies after the second
+    check but before control commits, a credential added in that interval goes unseen.
+    Race two starts and require one row and one set of versions.
+    A refusal leaves no new z0_owner row. It may leave an unverified person without credentials.
+    Test a recreated account with a password even if an earlier declaration named the same address.
 D3. A set in the history writes nothing at all: no version, no event, no user (no resolution runs); the head, the
     pending change, the decisions stay (`declare_once`, `s' = s`). An old replica's start logs a warning only. Test:
     restarts before and after the owner verifies; then an old replica with the removed owner (no write, no user, the
@@ -2297,11 +2298,18 @@ D8. The hand-over (`declare_acts`): a new set puts in force, at its commit, new 
     decision_version and the five flow resources), and only those; the old owner keeps the account and loses
     management at the commit. Tests: `Z0_OWNER=bob@` after ann: the seven tables name Bob; Ann's management write is 403 and her account works;
     Bob verifies and manages.
-D9. Not modelled here (the model has one document; `FirstRules.handover_moves_core_only` has the others): a new set leaves the app's `WithSeed`
-    tables and every API-written table (rows and versions) as they were; `WithSeed` tables are seeded only by a
-    first-ever declaration (no decision ever existed). Test: in D8's run, the seed and API tables stay.
-D8/D9 seed line. Every table a declaration puts in force (the owners' seven in D8, the `WithSeed`
-    tables in D9) is written as `versionlife`'s create (a draft) and its activation, each on a fresh `SeedDirect` handle
+D9. A hand-over keeps the other tables in force. See `FirstRules.handover_moves_core_only` and
+    `nothing_moves`. Test with an edited table and a deliberately closed resource. The platform supplies the
+    first tables of its own resources only. Check the draft, activation, Needs, pointer, retirement and outbox
+    in the same transaction. A failed activation must leave no version or history entry.
+D10. Identity supplies `userTable()` through its seed and platform Rules. Only the trusted identity resolver
+    creates an owner account here. Check the handler and the identity-writes-user row, reject a substitute
+    resolver, and try a live deny and an application table. Neither changes the declaration. An ordinary sign-up
+    still sees the live deny. With the platform row closed, refuse a create but accept an existing account.
+    Read history first. A repeated declaration needs no lookup. On a fresh set commit the people on
+    business, hold and ask twice as in D2 (`Hold.checked_twice`). The editable table here is the head.
+
+Every table put in force by the declaration uses a draft and its activation, each on a fresh SeedDirect handle
     (a handle writes a record once). The declaration alone marks them as core's step (`model.WithStep` and the
     declaration's request as the outer one); no app path, Hook, Do or grant makes the mark (`IsStep` is the one reader,
     as for a queued step). The version Hook's check runs on them (warnings are stamped as on an API save), the Needs run
@@ -2310,29 +2318,21 @@ D8/D9 seed line. Every table a declaration puts in force (the owners' seven in D
     the retire and the pointer patches), none written by hand. `Spec.Check` is not unchanged for a step: it takes the
     request and skips the flow-reference resolution (`resolveFlowRefs`) for a step (test `TestSeedNamesNoFlow`, red
     without the skip). Tests: a seed that warns carries `warnings`; a seed that
-    leaves a Need unmet is refused at its activation and writes no row; the seed's events equal an API activation's;
+    leaves a Need unmet is refused at its activation and writes no control row; the seed's events equal an API activation's;
     no exported path reaches `SeedDirect` or the step key.
-D10. The resolve's create of a new owner's user is judged by the app's `WithSeed` table of `user` and by no
-    other: the live table is never read for it, a seeded resource is judged by its seed table, an unseeded one is closed
-    (an app that ships no `user` table hands over only to an existing user). Tests: Ann keeps `identity-writes-user`
-    and activates a deny on create `when email_key ne null`, then `Z0_OWNER=bob@`: Bob's user is made, the seven tables
-    name him, Ann's management write is 403; the key changes no other question (a sign-up after it is still judged by
-    the live table: Ann's deny, 503); in shipped mode an unseeded resource is closed and a seeded one is judged by its
-    seed table (unit). Three more tests pin "never the live one" and the order (the first alone is also passed by a
-    judge that admits when EITHER table does): (a) the live `user` table admits the create and the shipped one denies it
-    (or none is shipped), a NEW address is declared: the start is refused and no `z0_owner` row is left
-    (`shipped_denial_refuses`); (b) an app that ships no `user` table: `Z0_OWNER` = an existing user is accepted, a new
-    address is refused (`closed_table_existing_user`; the create is judged only for an address the resolve creates);
-    (c) a set already in the history never resolves: the `DeclareOwners` insert precedes the resolve, so a restart
-    after a `WithSeed` change that denies the create writes nothing and does not fail (`replay_changes_nothing`, for
-    ANY judge). The model has one document, so its "live table" is the head (as D9); that Ann edits the separate
-    `user` table is carried by the first test alone. The code (and the model,
-    `once` first) acts once first.
-Not modelled either: the outbox events of the versions, the settings pin, `init --owner` and the actor-id owner. -/
+A set in history never resolves, even after a change of judge (`replay_changes_nothing`).
+Test a live allow against a shipped deny and a live deny against a shipped allow.
+The model omits version events, the settings pin, init --owner and the actor-id owner.
+
+### Through v0.10 only
+
+The application supplied WithSeed tables. Only a first install seeded them. A hand-over left them
+and API tables alone. The application's WithSeed table of user judged a create. Without that table
+only an existing account could receive the hand-over. -/
 
 /-- The declaration's variants, each dropped by a control: `once` (a set in the history changes nothing), `drop` (a
 declaration that acts drops the pending change), `byAddr` (the history is keyed by the declared addresses, not by the
-resolved ids), `shipped` (the resolve's create is judged by the app's shipped table, never the live one). z0:
+resolved ids), `shipped` (the resolve's create is judged by the platform's table, never the live one). z0:
 all on. -/
 structure DEng where
   once : Bool
@@ -2342,7 +2342,7 @@ structure DEng where
 
 def dz0 : DEng := ⟨true, true, true, true⟩
 
-/-- What judges the resolve's create of a new owner's user: `ship` is the app's `WithSeed` table of `user`
+/-- What judges the resolve's create of a new owner's user: `ship` is the platform's table of `user` (through v0.10 the application's `WithSeed` table)
 (a constant of the build; any document), `adm D N` says whether the document `D` admits the creates of the addresses
 `N` (any function; the Go reads the table's rows and its record-field denies, by address). -/
 structure Judge where
@@ -2517,6 +2517,10 @@ def ownedBy (w : Nat) (S : List Nat) : Doc := ⟨[true], { admin w 1 false with 
 /-- A judge that admits every create (the controls below that are not about the create). -/
 def jall : Judge := ⟨ownedBy 1 [], fun _ _ => true⟩
 
+/-- The projection of identity's user table on an owner create by its own handler.
+Row zero is identity-writes-user. The caller fixes the handler before applying this judge. -/
+def platformUser : Judge := ⟨ownedBy 1 [], fun d _ => d.rows == [true]⟩
+
 def twoP : Pop := [(pa 1, .person), (pa 2, .person)]
 
 /-- Control (`once` dropped): "an old declaration restores a removed owner". Ana (1) is declared, then Bob (2): Ana
@@ -2651,5 +2655,87 @@ theorem closed_table_existing_user :
       some [[1], [2]] ∧
     dstep dz0 allOwn (ownedBy 1) jnone (dsE twoP) (.declare [1] [1] [5]) = none := by
   decide
+
+namespace Hold
+
+/-- People by resolved id. The declaration's population is the one after resolution.
+The business commit precedes both observations. A separate credential may commit
+between them. A lost connection fails the second observation. -/
+structure Account where
+  person : Bool := true
+  disabled : Bool := false
+  verified : Bool := false
+  credential : Bool := false
+deriving DecidableEq
+
+abbrev People := Nat → Option Account
+
+def eligible (p : People) (i : Nat) : Bool :=
+  (p i).any fun u => u.person && !u.disabled && (u.verified || !u.credential)
+
+def findOrMake (p : People) (ids : List Nat) : People :=
+  fun i => if i ∈ ids then some ((p i).getD {}) else p i
+
+structure Outcome where
+  people : People
+  control : Option DS
+
+/-- The two reads are on the held business transaction. The intervening
+change models a separate commit, including after loss of the hold. -/
+def bootstrap (again : Bool) (s : DS) (addresses : List Nat) (resolve : Nat → Nat)
+    (p : People)
+    (between : People → People) (alive : Bool) (judge := platformUser) : Outcome :=
+  if addresses ∈ s.hist then ⟨p, some s⟩ else
+  let ids := addresses.map resolve
+  let made := addresses.filter fun a => (p (resolve a)).isNone
+  if !made.isEmpty && !judge.adm judge.ship made then ⟨p, none⟩ else
+  let held := findOrMake p ids
+  if !ids.all (eligible held) then ⟨held, none⟩ else
+  let declaration := dstep dz0 allOwn (ownedBy 1) judge s (.declare addresses ids made)
+  let now := between held
+  ⟨now, if again && !(alive && ids.all (eligible now)) then none else declaration⟩
+
+/-- TRUE BY CONSTRUCTION in bootstrap. The second check observes the connection only at that instant. -/
+theorem checked_twice (s : DS) (a : List Nat) (resolve : Nat → Nat) (p : People) (between : People → People)
+    (alive : Bool) (fresh : a ∉ s.hist)
+    (ok : (bootstrap true s a resolve p between alive).control.isSome = true) :
+    let ids := a.map resolve
+    alive = true ∧ ids.all (eligible (findOrMake p ids)) = true ∧
+      ids.all (eligible (between (findOrMake p ids))) = true := by
+  simp only [bootstrap, fresh, ite_false] at ok
+  split_ifs at ok <;> simp_all
+
+def addCredential (p : People) : People :=
+  Function.update p 1 ((p 1).map fun u => { u with credential := true })
+
+/-- The shipped judge sees the new address, the hold sees the resolved id.
+An existing person calls for no create. -/
+theorem judged_address :
+    let attempt := fun p allowed => bootstrap true (dsE twoP) [9] (fun _ => 1)
+      p id true { platformUser with adm := fun _ made => made == [allowed] }
+    (attempt (fun _ => none) 9).control.map (·.hist) = some [[9]] ∧
+    (attempt (fun _ => none) 9).people 1 = some {} ∧
+    (attempt (fun _ => none) 1).control.isSome = false ∧
+    (attempt (fun _ => none) 1).people 1 = none ∧
+    (attempt (fun _ => some {}) 1).control.isSome = true := by decide
+
+theorem intervening_credential :
+    let attempt := fun again change alive =>
+      bootstrap again (dsE twoP) [9] (fun _ => 1) (fun _ => none) change alive
+    (attempt true id true).control.map (·.hist) = some [[9]] ∧
+    (attempt true id false).control.isSome = false ∧
+    (bootstrap true (dsE twoP) [9] (fun _ => 1) (fun _ => some { disabled := true }) id true).control.isSome = false ∧
+    (bootstrap true (dsE twoP) [9] (fun _ => 1) (fun _ => some { person := false }) id true).control.isSome = false ∧
+    (bootstrap true (dsE twoP) [9] (fun _ => 1) (fun _ => some { credential := true }) id true).control.isSome = false ∧
+    (bootstrap true (dsE twoP) [9] (fun _ => 1)
+      (fun _ => some { verified := true, credential := true }) id true).control.map (·.hist) = some [[9]] ∧
+    (attempt true id false).people 1 = some {} ∧
+    (attempt true addCredential true).people 1 = some { credential := true } ∧
+    (attempt true addCredential true).control.isSome = false ∧
+    (attempt false addCredential true).control.map (·.hist) = some [[9]] ∧
+    (bootstrap true { dsE twoP with hist := [[9]] } [9] (fun _ => 1) (fun _ => none)
+      addCredential false).people 1 = none := by decide
+
+end Hold
 
 end Z0laws.Kinds

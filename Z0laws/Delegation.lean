@@ -1,5 +1,7 @@
 import Z0laws.Sources
 import Z0laws.ScopeCheck
+import Z0laws.OAuth
+import Z0laws.ApprovalRequest
 
 /-!
 # Delegation: an agent acting for a person, and a standing agent, over the real judge
@@ -887,5 +889,215 @@ theorem blind_with_exists :
   · have := ((via_eq_meet [] [] catS [tM] 2 _ _ (fun _ => getQ) (fun _ => getQ) (person anna) agentA .agent tAccess
       [ledgerRead] (slip david) () ⟨fun _ _ => rfl, rfl, rfl⟩ hB (fun _ => true) (fun _ => [payslipRead])).1 h).2
     exact absurd (this payslipRead (by simp)) (by decide)
+
+/-! ## Stock policy cells
+
+The shared allow condition in own, read-own, read and together tests either
+person or agent. The owner allow uses neither kind. As in `anti_of_safe`,
+counts must agree and the other delegation cells must be safe. -/
+
+def eitherKind : Col × Cell := (kindCol, .isIn [kindV .person, kindV .agent])
+
+def stockCell (x : Row) (c : Col × Cell) : Bool :=
+  safe x c || decide (x.eff = .allow ∧ c.1.src = .req ∧ c.1.f = kindF ∧ c.2 = eitherKind.2)
+
+/-- Stock conditions for a direct person establish the premise of `via_le_direct`. -/
+theorem anti_of_stock (credF : List Fld) (keys : List (SetSrc × V)) (cat : Cat) (T : List Table) (res : Res)
+    (ex exD : Ex) (base baseD : Req) (u a tok : V) (sA : List V)
+    (hB : BaseAgree credF base baseD) (hdom : cat.dom kindCol = some kindDom)
+    (hS : ∀ t ∈ T, t.res = res → t.disabled = false → ∀ x ∈ t.rows, x.disabled = false → ∀ c ∈ x.cells,
+      dcell credF c = true → stockCell x c = true) (hEx : ExAlike T res ex exD) :
+    DAnti credF cat T res ex exD (lower keys base (person u))
+      (lower keys baseD (deleg (person u) a .agent tok sA)) := by
+  intro t ht hr ht' x hx hx' c hc hd r
+  have hs := hS t ht hr ht' x hx hx' c hc hd
+  simp only [stockCell, Bool.or_eq_true, decide_eq_true_eq] at hs
+  rcases hs with hs | ⟨ha, hsrc, hf, hcl⟩
+  · let row := { x with cells := [c] }
+    let tab : Table := { res := res, rows := [row] }
+    have agree := hEx t ht hr ht' x hx hx' c hc
+    have one := anti_of_safe credF keys cat [tab] res ex exD base baseD (person u) a .agent tok sA
+      hB rfl (by decide) hdom
+      (by
+        intro t' ht'' _ _ x' hx'' _ c' hc' _
+        obtain rfl := List.mem_singleton.mp ht''
+        obtain rfl := List.mem_singleton.mp hx''
+        obtain rfl := List.mem_singleton.mp hc'
+        exact hs)
+      (by
+        intro t' ht'' _ _ x' hx'' _ c' hc'
+        obtain rfl := List.mem_singleton.mp ht''
+        obtain rfl := List.mem_singleton.mp hx''
+        obtain rfl := List.mem_singleton.mp hc'
+        exact agree)
+    exact one tab (by simp) rfl rfl row (by simp [tab]) hx' c (by simp [row]) hd r
+  · rcases c with ⟨⟨src, f⟩, cl⟩
+    change src = .req at hsrc
+    change f = kindF at hf
+    change cl = _ at hcl
+    subst src f cl
+    refine ⟨fun _ _ => ?_, fun he => by simp [ha] at he⟩
+    simp only [eitherKind, colHolds, reqCell, expand, reduceCtorEq, ite_false, lower_kind]
+    rfl
+
+def bothKinds : List Table := [{ res := 2, rows := [{ cells := [eitherKind], eff := .allow }] }]
+
+theorem stock_witness :
+    DAnti [] catS bothKinds 2 noEx noEx (lower [] getQ (person david))
+      (lower [] getQ (viaA (person david) both)) ∧
+    decQ bothKinds getQ (person david) login (2, slip anna) = .allow ∧
+    decQ bothKinds getQ (viaA (person david) both) (chk both) (2, slip anna) = .allow ∧
+    decQ bothKinds getQ (viaA (person david) []) (chk []) (2, slip anna) = .insufficient [payslipRead] := by
+  refine ⟨anti_of_stock [] [] catS bothKinds 2 noEx noEx getQ getQ david agentA tKey both
+    ⟨fun _ _ => rfl, rfl, rfl⟩ rfl (by decide) (exAlike_self _ _ _), by decide, by decide, by decide⟩
+
+/-- The five base presets on a resource with all seven ordinary actions.
+Optional list, parent and step conditions use the separate cell test above.
+The action numbers 90, 91 and 92 stand for update, delete and restore. -/
+inductive Preset | owners | own | readOwn | read | together
+deriving DecidableEq
+
+def preset (p : Preset) : List Table :=
+  let reads := [sGet, sList]
+  let edits := [sCreate, .str 90, sPatch]
+  let writes := edits ++ [.str 91, .str 92]
+  let ownerRow : Row := { cells := [(ownerCol, .eq (.lit (bv true)))], eff := .allow }
+  let allRows := fun actions => ({ cells := [eitherKind, (cAct, .isIn actions)], eff := .allow } : Row)
+  let ownRows := fun actions => ({ cells := [eitherKind, (cAct, .isIn actions), (cBy, .eq .me)], eff := .allow } : Row)
+  let rows := match p with
+    | .owners => []
+    | .own => [ownRows (reads ++ writes)]
+    | .readOwn => [allRows reads, ownRows writes]
+    | .read => [allRows reads]
+    | .together => [allRows (reads ++ edits)]
+  [{ res := 2, rows := ownerRow :: rows }]
+
+/-- For each base preset the checked agent's allowance implies the same
+direct allowance on the same record with the same owner and action facts. -/
+theorem preset_containment (p : Preset) (base : Req) (u a tok : V) (scopes : List V) (r : Rec)
+    (h : decQ (preset p) base (deleg (person u) a .agent tok scopes) (chk scopes) (2, r) = .allow) :
+    decQ (preset p) base (person u) login (2, r) = .allow := by
+  have same : BaseAgree [] base base := ⟨fun _ _ => rfl, rfl, rfl⟩
+  have anti := anti_of_stock [] [] catS (preset p) 2 noEx noEx base base u a tok scopes same rfl
+    (by cases p <;> decide) (exAlike_self _ _ _)
+  exact via_le_direct [] [] catS (preset p) 2 noEx noEx (fun _ => base) (fun _ => base)
+    (person u) a .agent tok scopes r (2, r) same anti (fun _ => true) needA (some login)
+    (by intro q hq; cases hq; intro checked; cases checked) h
+
+def allowedBy (base : Req) (creator : V) : List Preset :=
+  [Preset.owners, .own, .readOwn, .read, .together].filter fun p =>
+    decide (decQ (preset p) base (viaA (person david) both) (chk both)
+      (2, fun f => if f = 3 then some creator else none) = .allow)
+
+theorem preset_witness :
+    let patch : Req := { f := fun i => if i = 0 then some sPatch else none }
+    allowedBy (factOn (some (bv true)) getQ) anna = [.owners, .own, .readOwn, .read, .together] ∧
+    allowedBy (factOn (some (bv false)) getQ) anna = [.readOwn, .read, .together] ∧
+    allowedBy (factOn (some (bv false)) getQ) david = [.own, .readOwn, .read, .together] ∧
+    allowedBy (factOn (some (bv false)) patch) david = [.own, .readOwn, .together] ∧
+    allowedBy (factOn (some (bv false)) patch) anna = [.together] := by
+  decide
+
+namespace Connection
+
+open Tokens OAuth
+
+/-- Revoking one grant leaves a token of an independent family verifiable
+with exactly its old row, at the same instant and audience. -/
+theorem independent (E : Env) (s : OSt) (t now : Time) (gid : Nat) (tok : Token) (aud : Aud)
+    (r : Tokens.Row) (h : verify E.H s.tok now tok aud = some r) (other : r.family ∉ famsOf s gid) :
+    verify E.H (ostep E s t (.unconsent gid)).1.tok now tok aud = some r := by
+  have read : lookup s.tok (E.H tok) = some r := by
+    unfold verify at h
+    split at h <;> try contradiction
+    all_goals split at h <;> try contradiction
+    all_goals split at h <;> cases h
+    all_goals assumption
+  simp only [ostep, ostepW]
+  split
+  · have unchanged : lookup (revokeFams s.tok (famsOf s gid) t) (E.H tok) = some r := by
+      unfold lookup revokeFams
+      rw [List.find?_map]
+      have eq : (fun z : Tokens.Row => decide (z.digest = E.H tok)) ∘ revokeIn (famsOf s gid) t =
+          fun z => decide (z.digest = E.H tok) := by
+        funext z
+        simp [revokeIn]
+        split <;> rfl
+      rw [eq, show s.tok.rows.find? _ = some r from read]
+      simp [revokeIn, other]
+    change verify E.H (revokeFams s.tok (famsOf s gid) t) now tok aud = some r
+    unfold verify at h ⊢
+    rw [unchanged]
+    rw [read] at h
+    exact h
+  · exact h
+
+/-- Read the actor, Via, kind and grant of an authenticated request. -/
+structure Access where
+  actor : Tokens.Actor
+  via : Nat
+  kind : Kinds.Kind
+  grant : Nat
+  deriving DecidableEq
+
+def access (s : OSt) (tok : Token) (a : Aud) : Option Access := do
+  let r ← verify E0.H s.tok 10 tok a
+  guard (1 ∈ r.scopes)
+  let m ← s.issued.find? fun m => m.fam == r.family
+  return ⟨r.actor, m.via, m.kind, m.grant⟩
+
+def renewed : OSt := (ostep E0 s1 5 (.base (.refresh gR ['p'] ['q']))).1
+def revoked : OSt := (ostep E0 s1 5 (.unconsent 1)).1
+def reconnect (s : OSt) (client : Nat) : OSt :=
+  orun E0 s [(6, .consent oA alice 2 client [1]), (7, .authorize (areq 2 client 2 ['d'])),
+    (8, .redeem { rreq client ['d'] ['v'] with ba := ['p'], br := ['q'] })]
+def second : Token := pre .access ++ ['p']
+
+/-- Compare the identity columns of an existing request, then exercise the
+approval engine on the same operation, revision and input. The fixture maps
+the login to account 1 and its client to 7. -/
+def resume (before after : Option Access) : Nat :=
+  match before, after with
+  | some x, some y =>
+    if x.actor = y.actor ∧ x.kind = y.kind then
+      ApprovalRequest.runs ApprovalRequest.z0 [
+        .request ⟨1, [x.via]⟩ 2 1 500 100, .vote (ApprovalRequest.pp 1) 0 true,
+        .run ⟨1, [y.via]⟩ 2 1 500 (some 0) false]
+    else 0
+  | _, _ => 0
+
+/-- Approval is of an actor, client and kind. Refresh and new consent
+preserve these three. A different client or kind fails the match. -/
+theorem consent_control :
+    let old := access s1 gA 7
+    let refresh := access renewed second 7
+    let again := access (reconnect revoked 7) second 7
+    old = some ⟨userActor alice, 7, .agent, 1⟩ ∧ refresh = old ∧
+    access s1 gA 8 = none ∧ access revoked gA 7 = none ∧
+    access (reconnect revoked 7) gA 7 = none ∧
+    again = some ⟨userActor alice, 7, .agent, 2⟩ ∧
+    resume old refresh = 1 ∧ resume old (access revoked gA 7) = 0 ∧ resume old again = 1 ∧
+    resume old (some ⟨userActor alice, 8, .agent, 2⟩) = 0 ∧
+    resume old (some ⟨userActor alice, 7, .person, 2⟩) = 0 := by
+  decide
+
+theorem two_grants :
+    let both := reconnect (ostep E0 s1 5 (.register oA { gpt with id := 8 })).1 8
+    let one := (ostep E0 both 9 (.unconsent 1)).1
+    access both gA 7 ≠ none ∧ access one gA 7 = none ∧
+    access both second 7 = some ⟨userActor alice, 8, .agent, 2⟩ ∧
+    access one second 7 = access both second 7 := by
+  decide
+
+end Connection
+
+/-- Two votes under the same person or the same client count only once.
+The same policy and request pass with both distinct. -/
+theorem vote_overlap :
+    let pair := fun (u via : Nat) => ApprovalRequest.runs ApprovalRequest.z0 [
+      .policy 1, .request (ApprovalRequest.pp 3) 2 1 500 100, .vote ⟨1, [7]⟩ 0 true,
+      .vote ⟨u, [via]⟩ 0 true, .run (ApprovalRequest.pp 3) 2 1 500 (some 0) false]
+    pair 1 8 = 0 ∧ pair 2 7 = 0 ∧ pair 2 8 = 1 := by
+  decide
 
 end Z0laws.Delegation

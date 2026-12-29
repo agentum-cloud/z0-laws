@@ -39,7 +39,7 @@ Laws.
   not (`outermost_alone_opens`).
 
 Witnesses: `witness`, `later_start_keeps`, `code_writes_records`, `cascade_passes`, `batch_whole`, `agent_passes`,
-`new_owners_cancel`, `ask_by_code`, `pass_leaves_control`, `task_is_a_record`.
+`new_owners_cancel`, `ask_by_code`, `pass_leaves_control`, `task_is_a_rule`.
 Controls, one part taken away in each, and the same run refused by the design: `generator_alone_opens`, `trusted_name_opens`,
 `owner_named_opens`, `kept_context_opens`, `deputy_opens`, `cascade_below_a_record`, `outermost_alone_opens`,
 `derived_unasked_opens`, `step_as_request_opens`, `vote_by_code_opens`, `early_vote_opens`,
@@ -68,17 +68,17 @@ What the engine and PostgreSQL must do for the model to be of them:
 6. What the platform writes to a control object below a write or at a start is read from control objects, the request and the
    declared owners. The value of a write is what is stored after core's own Hooks, less the `warnings` of a version: core makes
    them from the schema of the program too, they decide nothing, and a comparison of two programs leaves them out, with the ids
-   and the instants. The task of an ended schedule reads the runs, which are records: it is a record, and nothing that the
-   platform decides reads it. The ids of the owners are what a start was given, so whoever resolves an address to an account is
-   trusted.
-7. A refusal leaves no row, no event and no job: all of it is one transaction, and nothing leaves before it commits.
+   and the instants. Ending a schedule creates a task under control. Its key and authority come from the
+   schedule. Run bookkeeping is outside this projection. The start takes resolved owner ids. The resolver is trusted.
+7. A refused engine transaction leaves no row, event or job. Nothing leaves before commit. An earlier business
+   transaction may already have committed people for a declaration (see `Kinds.Hold`).
 8. The modules of the platform are known by a type that a program cannot name, never by a name in a list, and give whole
    tables that are fixed in the release.
 Assumed, and no test of this law: the transactions have an order (SERIALIZABLE, or for a statement below it what `Decisions`
 and `Schedule` ask).
 
 What no law here says.
-* SQL beside the engine: the pool, a migration, a trigger, a role of the database. Here only the engine writes.
+* SQL beside the engine: the pool, a migration, a trigger, a role of the database. Here only the engine writes. See `Duties` for storage rights and the combined trace.
 * A request that the program sends as an owner, over the network or to itself, with a login it made. It is one from outside.
 * Go of the program that stands before the engine or in the owner's session. A middleware can change the body of the owner's
   request, or send another. The verifier says who asks, and so does Go in front of the application that sets the actor. A page
@@ -97,14 +97,14 @@ namespace Z0laws.Origin
 
 /-- A stored object. -/
 inductive Obj
-  /-- a decision, a version of its table, a flow, a version of its definition, the row of the owners -/
+  /-- a decision, a version of its table, a flow, a version of its definition, a schedule task, the row of the owners -/
   | rule (k : Nat)
   /-- a request of approval, by its id; `ctl`: the write it is about is one of a control object (core stamps it from the
   operation) -/
   | ask (ctl : Bool) (q : Nat)
   /-- the vote `v` on the request `q`: it names the request and nothing else -/
   | vote (v q : Nat)
-  /-- every other row: a business record, a person, a client, a run of a flow, a task, an event, a job -/
+  /-- every other row: a business record, a person, a client, a run of a flow, an event, a job -/
   | record (k : Nat)
 deriving DecidableEq
 
@@ -182,7 +182,7 @@ structure Plat where
   owner : Nat → Nat := id
   /-- what it writes below a write as the write's consequence, from the control objects: a cascade, a schedule's start -/
   derive : Tab → Wr → List Wr := fun _ _ => []
-  /-- the ordinary rows it writes below a write, from everything: the task of an ended schedule, an event, a job, a cascade -/
+  /-- the ordinary rows it writes below a write, from everything: an event, a job, a cascade -/
   side : St → Wr → List (Nat × Option Nat) := fun _ _ => []
   /-- what the runs of the flows in force ask for, from the definitions and the records -/
   steps : St → List Wr := fun _ => []
@@ -819,7 +819,7 @@ theorem agent_needs_yes (P : Plat) (b : Build) (d : Nat) (es : List Ev) (s : St)
   exact ⟨v, q, a', ws', hy, h3, h4⟩
 
 /-- A platform. A start writes the owners' row, and a client once. An activation of the flow starts its schedule (`rule 60`),
-its end leaves a task that names the latest run (`record 80`). New owners cancel (9) the open (7) request 5 about a control
+its end leaves a task (`rule 80`). New owners cancel (9) the open (7) request 5 about a control
 object. The flow of value 1 copies `record 1` to `record 4`, the one of
 value 2 to `rule 7`. An agent writes a control object with a yes on the open request 5, wherever the vote is stored. -/
 def P0 : Plat where
@@ -829,8 +829,9 @@ def P0 : Plat where
   tables m := if m = 1 then [(9, 91)] else if m = 2 then [(7, 72)] else []
   owner r := if r = 9 then 1 else 0
   derive c w := if w.obj = .rule 6 ∧ w.val ≠ none then [⟨.rule 60, some ((c (.record 1)).getD 0)⟩]
+    else if w = ⟨.rule 6, none⟩ then [⟨.rule 80, some 6⟩]
     else if w = ⟨.rule 8, none⟩ then [⟨.rule 81, none⟩] else []
-  side s w := if w = ⟨.rule 6, none⟩ then [(80, s.data (.record 1))] else if w = ⟨.rule 8, none⟩ then [(2, none)] else []
+  side _ w := if w = ⟨.rule 8, none⟩ then [(2, none)] else []
   steps s := if s.ctl (.rule 6) = some 1 then [⟨.record 4, s.data (.record 1)⟩]
     else if s.ctl (.rule 6) = some 2 then [⟨.rule 7, s.data (.record 1)⟩] else []
   may s a w := decide (a < 100) || !isCtl s.ctl w.obj ||
@@ -872,9 +873,10 @@ theorem cascade_passes : let put := Ev.req 1 [⟨.rule 8, some 1⟩, ⟨.rule 81
     look {} P0 {} [put] [.rule 8, .rule 81, .record 2] = [some 1, some 1, some 1] ∧
     look {} P0 {} [put, .req 1 [⟨.rule 8, none⟩]] [.rule 8, .rule 81, .record 2] = [none, none, none] := by decide
 
-/-- The end of a schedule leaves a task that is made from the runs. It is a record, and nothing it says decides. -/
-theorem task_is_a_record : look {} P0 {} [.req 1 [rec1], .req 1 [⟨.rule 6, some 1⟩], .req 1 [⟨.rule 6, none⟩]]
-    [.rule 6, .record 80] = [none, some 10] := by decide
+/-- Ending the schedule creates its task. An ordinary write cannot clear it. -/
+theorem task_is_a_rule : look {} P0 { tick := fun _ => [{ w := ⟨.rule 80, none⟩ }] }
+    [.req 1 [rec1], .req 1 [⟨.rule 6, some 1⟩], .req 1 [⟨.rule 6, none⟩], .tick]
+    [.rule 6, .rule 80] = [none, some 6] := by decide
 
 /-- A request of several writes: all of them, an ordinary one first, or none. -/
 theorem batch_whole :
