@@ -19,7 +19,8 @@ Check these premises as the real logins.
   CASCADE. Reject every crossing in either direction, even without cascade.
   Check PUBLIC, defaults, inherited rights, SET ROLE, superuser, BYPASSRLS,
   database ownership and column grants. Neither runtime owns objects or roles.
-  Migrator owns the rest and has no rights on closed tables.
+  The migrator owns the rest. Check CREATE on the schema and database,
+  EXECUTE on z0_audit() and no rights on closed tables except audits below.
 * Set search_path to pg_catalog alone on control and installer connections.
   Qualify each public table. Name closed tables alone, even for SELECT and
   planning. Try temp shadows and overloaded functions and operators on reuse.
@@ -43,11 +44,15 @@ Check these premises as the real logins.
   Control may write every request and vote. Check the target and cited request
   again inside the chosen transaction. Refuse disagreement and mixed batches
   before effects, dry runs too. Test actor, origin and judgment as in Origin.
-* On audits test z0_audit() as SECURITY INVOKER on a catalogue path. Try forged
-  trigger arguments, resource and changes. Business can insert and update only
-  changes on business entries. Control can also delete for retention. The only
-  SECURITY DEFINER is z0_mask(ids). Try arbitrary ids of either kind and repeated
-  calls. Verify only input is masked and no masked input matches.
+* On audits test z0_audit() as SECURITY INVOKER on a catalogue path. As the
+  migrator, change a business row with its trigger enabled. Verify the entry,
+  then mask its changes. For both business and migrator check INSERT and
+  UPDATE (changes) only for resources outside the closed set. Test row security
+  with USING on OLD and WITH CHECK on NEW. Try forged trigger arguments,
+  inserting or masking a closed entry, changing resource and DELETE. Verify
+  closed entries stay intact. Control can also delete for retention.
+  The only SECURITY DEFINER is z0_mask(ids). Try arbitrary ids of either kind
+  and repeated calls. Verify only input is masked and no masked input matches.
 * Check z0_idempotency USING and WITH CHECK as both writers. Plant the same key
   on the other side and require reuse refusal. Test own retention and rewrap.
   On z0_outbox and its view test insert by both, delivery columns and deletion
@@ -62,10 +67,12 @@ Check these premises as the real logins.
   accounts, non-people and unverified accounts with credentials.
   Retry from history on connection loss. Refusal writes no new z0_owner row
   and can leave an unverified person without credentials. See Kinds.Hold.
-* Outside these laws are code with both credentials, the verifier, the owner's
-  page and whoever deploys. Identity is trusted. Business can write sign-in
-  data, lock shared tables, void requests, forge or drop events, delay delivery,
-  skip or repeat scheduled work and write business entries of the trail.
+* Outside these laws, whoever writes sign-in data can act as an owner. Both
+  business and the migrator can make such a session. A request in it counts
+  as a request from outside. Identity is trusted. Also outside are code with
+  both credentials, the verifier, the owner's page and whoever deploys.
+  Business can lock shared tables, void requests, forge or drop events, delay
+  delivery, skip or repeat scheduled work and write business entries of the trail.
 -/
 
 namespace Z0laws.Duties
@@ -184,10 +191,8 @@ inductive Book
   | prune (closed : Bool) (id : Nat)
 deriving DecidableEq
 
-/-- The audit key is the resource of the entry. Even a forged trigger
-argument asking for a closed entry runs with the writer's rights.
-A key collision on a result is refused even when the row is invisible. -/
-def book (g : Gap) (d : Duty) (db : St) (b : Books) : Book → Option Books
+/-- A key collision on a result is refused even when the row is invisible. -/
+private def post (g : Gap) (d : Duty) (db : St) (b : Books) : Book → Option Books
   | .requestInput i v =>
     let control := (db.ctl (.ask true i)).isSome
     if (control || (db.data (.ask false i)).isSome) && (!control || d == .control || g.skipInput) then
@@ -215,6 +220,14 @@ def book (g : Gap) (d : Duty) (db : St) (b : Books) : Book → Option Books
       some { b with trail := Function.update b.trail closed (Function.update (b.trail closed) i none) }
     else none
 
+/-- The audit key includes the resource. An audit writes the changes column,
+either on insert or in place. Even a forged trigger argument asking for a
+closed entry runs with the writer's rights. -/
+def book (g : Gap) (d : Duty) (db : St) (b : Books) (op : Book) : Option Books :=
+  match d, op with
+  | .business, _ | .control, _ | .migrator, .audit .. => post g d db b op
+  | _, _ => none
+
 inductive Sql
   | write (e : Edit)
   | keep (b : Book)
@@ -226,9 +239,7 @@ inductive Sql
 
 def sql (g : Gap) (d : Duty) (s : Store) : Sql → Option Store
   | .write e => (edit g d s.db e).map fun db => { s with db }
-  | .keep b => if d = .business ∨ d = .control then
-      (book g d s.db s.books b).map fun books => { s with books }
-    else none
+  | .keep b => (book g d s.db s.books b).map fun books => { s with books }
   | .ddl n => if d = .migrator then some { s with books.schema := n } else none
   | .fail => none
   | .seq x y => (sql g d s x).bind fun t => sql g d t y
@@ -454,11 +465,20 @@ theorem Keeps.trans {s u t : Store} (h : Keeps s u) (k : Keeps u t) : Keeps s t 
     h.payload i v hc ∘ k.payload i v (by rw [h.rules]; exact hc),
     k.trail.trans h.trail, fun i => (k.answers i).trans (h.answers i)⟩
 
+/-- "Let the migrator insert into the trail for a resource that is not closed,
+and mask its `changes`, by the rule that business has, and nothing else of the books." -/
+theorem migrator_books (db : St) (b t : Books) (op : Book) :
+    book {} .migrator db b op = some t ↔
+      (∃ i v, op = .audit false i v) ∧ book {} .business db b op = some t := by
+  cases op with
+  | audit c i v => cases c <;> simp [book, post]
+  | _ => simp [book]
+
 private theorem book_safe (s : Store) (b : Book) (t : Books)
     (h : book {} .business s.db s.books b = some t) : Keeps s { s with books := t } := by
   cases b with
   | requestInput j v =>
-    simp only [book] at h
+    simp only [book, post] at h
     split at h
     · rename_i allowed
       cases h
@@ -470,19 +490,18 @@ private theorem book_safe (s : Store) (b : Book) (t : Books)
       simp [Function.update, ne]
     · contradiction
   | mask j =>
-    simp [book] at h
-    subst t
+    cases h
     refine ⟨rfl, id, ?_, rfl, fun _ => rfl⟩
     intro i v _
     by_cases e : i = j <;> simp [Function.update, e]
   | answer j v =>
-    simp [book] at h
+    simp only [book, post, Option.ite_none_right_eq_some, Option.some.injEq] at h
     obtain ⟨empty, rfl⟩ := h
     refine ⟨rfl, id, fun _ _ _ => id, rfl, ?_⟩
     intro i
     by_cases e : i = j <;> simp [replayAnswer, Function.update, e, empty, guard]
   | expire j =>
-    simp [book] at h
+    simp only [book, post, Option.ite_none_right_eq_some, Option.some.injEq] at h
     obtain ⟨visible, rfl⟩ := h
     refine ⟨rfl, id, fun _ _ _ => id, rfl, ?_⟩
     intro i
@@ -494,17 +513,15 @@ private theorem book_safe (s : Store) (b : Book) (t : Books)
         cases side : a.control <;> simp [replayAnswer, row, side, guard] at visible ⊢
     · simp [replayAnswer, Function.update, e]
   | audit c i v =>
-    simp [book] at h
-    obtain ⟨rfl, rfl⟩ := h
+    cases c <;> cases h
     exact ⟨rfl, id, fun _ _ _ => id, by simp, fun _ => rfl⟩
-  | prune => simp [book] at h
+  | prune => simp [book, post] at h
   | insert | input =>
-    simp [book] at h
+    simp only [book, post, Option.ite_none_right_eq_some, Option.some.injEq] at h
     obtain ⟨_, rfl⟩ := h
     exact ⟨rfl, id, fun _ _ _ => id, rfl, fun _ => rfl⟩
   | flow | delivery | delete =>
-    simp [book] at h
-    subst t
+    cases h
     exact ⟨rfl, id, fun _ _ _ => id, rfl, fun _ => rfl⟩
 
 theorem sql_safe (d : Duty) (hd : ordinary d = true) (s t : Store) (q : Sql)
@@ -516,11 +533,12 @@ theorem sql_safe (d : Duty) (hd : ordinary d = true) (s t : Store) (q : Sql)
     have eok := edit_safe d hd s.db db e he
     exact ⟨eok.1, eok.2, fun _ _ _ => id, rfl, fun _ => rfl⟩
   | keep b =>
-    have business : d = .business := by
-      cases d <;> simp [sql, ordinary] at hd h ⊢
-    subst d
-    obtain ⟨_, hb, rfl⟩ := Option.map_eq_some_iff.mp h
-    exact book_safe s b _ hb
+    obtain ⟨books, hb, rfl⟩ := Option.map_eq_some_iff.mp h
+    apply book_safe s b books
+    cases d with
+    | business => exact hb
+    | migrator => exact ((migrator_books _ _ _ _).mp hb).2
+    | installer | control => cases hd
   | ddl n =>
     simp only [sql] at h
     split at h <;> cases h
@@ -743,11 +761,8 @@ theorem vote_from_outside (E : Engine) (s : Store) (xs : List Tx) (v q : Nat)
 control, leaves rules, requests and votes alone. -/
 theorem book_db (d : Duty) (s t : Store) (b : Book)
     (h : sql {} d s (.keep b) = some t) : t.db = s.db := by
-  simp only [sql] at h
-  split at h
-  · obtain ⟨_, _, rfl⟩ := Option.map_eq_some_iff.mp h
-    rfl
-  · contradiction
+  obtain ⟨_, _, rfl⟩ := Option.map_eq_some_iff.mp h
+  rfl
 
 theorem bookkeeping (s : Store) (b : Book) (t : Store)
     (h : sql {} .business s (.keep b) = some t) :
@@ -784,7 +799,7 @@ theorem builder_refused (s : St) (d : Duty) (privileged : d = .control ∨ d = .
 theorem delivery_body (db : St) (b t : Books) (i v : Nat)
     (h : book {} .business db b (.delivery i v) = some t) :
     (t.events i).map Event.body = (b.events i).map Event.body := by
-  simp [book] at h
+  simp [book, post] at h
   subst t
   cases b.events i <;> simp
 
@@ -1020,7 +1035,29 @@ theorem invoker :
     (entry { definer := true } .business true).bind (fun s => s.books.trail true 1) = some 9 ∧
     (entry {} .business false).bind (fun s => s.books.trail false 1) = some 9 ∧
     (entry {} .control true).bind (fun s => s.books.trail true 1) = some 9 ∧
-    (entry {} .migrator false).isSome = false := by decide
+    (entry {} .migrator false).bind (fun s => s.books.trail false 1) = some 9 := by decide
+
+private def migration (closed : Bool) : Tx :=
+  app .migrator (.seq (write rec1) (.nested (.keep (.audit closed 1 10))))
+
+/-- A migration inserts a record with its trail entry, then masks the entry. -/
+theorem migration_trail :
+    let r := attempt {} (migration false)
+    let masked := commit {} (engine .trigger) r.state (app .migrator (.keep (.audit false 1 0)))
+    startStore.db.data (.record 1) = none ∧ startStore.books.trail false 1 = none ∧
+    r.ok = true ∧ r.ran = some .migrator ∧ r.state.db.data (.record 1) = some 10 ∧
+    r.state.books.trail false 1 = some 10 ∧ masked.ok = true ∧
+    masked.state.books.trail false 1 = some 0 ∧ masked.state.db.data (.record 1) = some 10 := by
+  decide
+
+/-- The same migration with a forged closed resource rolls back unless
+the trigger bypasses the writer's check. -/
+theorem migrator_closed_entry :
+    let safe := attempt {} (migration true)
+    let gap := attempt { definer := true } (migration true)
+    safe.ok = false ∧ safe.state.db.data (.record 1) = none ∧ safe.state.books.trail true 1 = none ∧
+    gap.ok = true ∧ gap.state.db.data (.record 1) = some 10 ∧
+    gap.state.books.trail true 1 = some 10 := by decide
 
 theorem all_is_read :
     let planted := (attempt {} (app .business (.keep (.answer 1 9)))).state.books
