@@ -15,7 +15,7 @@ the table does not name.
 | Decision tables and conditions | `Tables`, `Sources`, `Records`, `Conditions`, `Cond3`, `Decisions`, `CountRow`, `Engine`, `Path`, `Builtins`, `Intersects`, `SetTheory`, `ValueBounds`, `ValueOut` |
 | Modules and handlers | `ModuleWrite`, `OnlyEffect`, `ConfirmFact`, `HookSetEdit`, `FirstRules`, `Origin` |
 | Protected writes and database roles | `Duties` |
-| Identity and OAuth | `Tokens`, `RefreshLimits`, `Otp`, `Throttle`, `SigningKeys`, `Mfa`, `ResetFactors`, `StepUp`, `Session`, `SessionRecord`, `SessionAsk`, `IdentityPredicates`, `IdentityWrites`, `Offboard`, `Invite`, `Accounts`, `CredTx`, `Passkey`, `Logout`, `OAuth`, `OAuthSpec`, `OidcScope`, `Chunks` |
+| Identity and OAuth | `Tokens`, `RefreshLimits`, `Otp`, `Throttle`, `SigningKeys`, `Mfa`, `ResetFactors`, `StepUp`, `Session`, `SessionRecord`, `SessionAsk`, `IdentityPredicates`, `IdentityWrites`, `Offboard`, `Invite`, `Accounts`, `CredTx`, `Passkey`, `Logout`, `OAuth`, `OAuthSpec`, `Review`, `OidcScope`, `Chunks` |
 | Outbox, runner and flow | `Outbox`, `OutboxRows`, `Runner`, `Instances`, `Agents`, `Flow`, `FlowAuthority`, `Schedule`, `FlowTry`, `FlowSettle`, `FlowMoves`, `FlowMoves2`, `FlowSteps`, `FlowExpect`, `FlowTrigger`, `FlowWait`, `FlowDecide`, `FlowEach`, `FlowMask`, `FlowAt` |
 | Settings | `Settings`, `SettingsApproval`, `Narrowing` |
 | Files and JSON | `Files`, `Json` |
