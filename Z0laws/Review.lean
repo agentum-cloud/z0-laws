@@ -118,14 +118,16 @@ def dispatch (shown : Ticket) (c : Check) (used delivered : Bool) : Bool × Opti
 theorem recipient (shown : Ticket) (c : Check) (used delivered : Bool) (p : Nat)
     (h : (dispatch shown c used delivered).2 = some p) :
     c.cookie = some shown ∧ c.direct = shown.person ∧ p = shown.person ∧
-    c.allowed ∧ c.approved ∧ used = false ∧ delivered := by
+    c.allowed ∧ c.approved ∧ used = false ∧ delivered ∧ (dispatch shown c used delivered).1 = true := by
   simp only [dispatch, Bool.and_eq_true, beq_iff_eq, Bool.not_eq_true'] at h
   split at h
   · next ok =>
       split at h
       · next got =>
           exact ⟨ok.1.2, ok.2, (Option.some.inj h).symm.trans ok.2, ok.1.1.1.2, ok.1.1.2,
-            ok.1.1.1.1.2, got⟩
+            ok.1.1.1.1.2, got, by
+              simp only [dispatch, Bool.and_eq_true, beq_iff_eq, Bool.not_eq_true']
+              rw [ite_cond_eq_true _ _ (eq_true ok)]⟩
       · contradiction
   · contradiction
 
