@@ -203,6 +203,24 @@ theorem operand_agrees {s t : State} (h : Compatible s) (steps : Relation.ReflTr
   rw [every_intermediate, asTerm, matching_column h steps requested selected typed]
   rfl
 
+/-- Rule: "Thiếu khóa bắt buộc dừng, optional vắng giữ vắng, null chỉ hợp lệ khi cho phép."
+For a required decimal, both paths accept exactly a number. The expected answer is
+specified independently of either decoder. No optional column is in scope. -/
+theorem required_decimal (v : Version) (k : ℕ) (typed : v.signature.outputs k = some 5)
+    (w : Option Wire) (fits : ℚ → Bool) :
+    match w with
+    | some (.num x) => direct w = some x ∧ (rendered fits (asTerm v k w)).read = some (some x)
+    | _ => direct w = none ∧ (rendered fits (asTerm v k w)).read = none := by
+  cases w with
+  | none => simp [asTerm, direct, typed, rendered, Cell.read]
+  | some value => cases value <;> simp [asTerm, direct, typed, rendered, Cell.read]
+
+/-- Neither a missing value, NULL nor numeric-looking text may be replaced with zero. -/
+example : direct none = none ∧ direct (some .null) = none ∧
+    direct (some (.text "0")) = none ∧ direct (some (.num 0)) = some 0 ∧
+    (rendered (fun _ => true) (asTerm ⟨2, sig 5⟩ 2 (some (.text "0")))).read = none := by
+  simp [asTerm, sig, direct, rendered, Cell.read]
+
 /-- A changed descriptor is not interchangeable with a different version of the same descriptor. -/
 example : let w := some (Wire.num (21 / 2))
           direct w = some (21 / 2) ∧
