@@ -1,3 +1,8 @@
+/-
+Copyright (c) 2026 Agentum Cloud, LLC. All rights reserved.
+Released under Apache 2.0 license as described in the file LICENSE.
+Authors: Agentum Cloud
+-/
 import Z0laws.Cond3
 
 /-!
@@ -149,16 +154,16 @@ private def waiting : State := ⟨fun _ => some ⟨1, sig 5⟩,
     fun r _ => if r = .live 9 then some (sig 5) else none⟩
 
 /-- A new version with the same signature is allowed while a run waits. -/
-example : Compatible waiting ∧ Change waiting
+private theorem waitingStep : Compatible waiting ∧ Change waiting
     {waiting with producer := Function.update waiting.producer 3 (some ⟨2, sig 5⟩)} := by
   constructor
   · intro r t s req
-    simp [waiting] at req ⊢
-    exact req.2
+    have eq : r = .live 9 ∧ sig 5 = s := by simpa [waiting] using req
+    exact congrArg some eq.2
   · apply Change.offer
     intro r s req
-    simp [waiting] at req ⊢
-    exact req.2
+    have eq : r = .live 9 ∧ sig 5 = s := by simpa [waiting] using req
+    exact congrArg some eq.2
 
 /-- Checking only the active flow misses a pending run even if the flow has no active version. -/
 example : (∀ k, waiting.consumer (.active k) 3 = none) ∧
@@ -205,5 +210,62 @@ example : let w := some (Wire.num (21 / 2))
             (.leaf (some (some 1))))).read = some (some (23 / 2)) ∧
           (rendered (fun _ => true) (asTerm ⟨2, sig 6⟩ 2 w)).read = none := by
   norm_num [direct, asTerm, sig, rendered, arV, Cell.read, within]
+
+/-- The renderer may feed a capped value to a parent even if the expression failed.
+A cap must be the identity on every valid value, including SQL NULL. -/
+def capped (fits : ℚ → Bool) (cap : Option ℚ → Option ℚ) : Term → Cell
+  | .leaf v => ⟨v.join, v.isSome⟩
+  | .calc op a b =>
+    let x := capped fits cap a
+    let y := capped fits cap b
+    let v := arV op x.value y.value
+    ⟨cap v, x.ok && y.ok && !(decide (op = .div ∧ y.value = some 0)) && within fits v⟩
+
+/-- Rule: "SQL phải giữ cờ lỗi tách khỏi giá trị NULL, kể cả khi kết quả cuối đã thu nhỏ."
+For every cap preserving in-range values, discarding a failed intermediate payload
+has no effect on the final decoded value, regardless of the number of parents. -/
+theorem discard_failed (fits : ℚ → Bool) (cap : Option ℚ → Option ℚ)
+    (preserves : ∀ v, within fits v = true → cap v = v) (t : Term) :
+    (capped fits cap t).read = (rendered fits t).read := by
+  rw [every_intermediate]
+  induction t with
+  | leaf v => cases v <;> rfl
+  | «calc» op a b ia ib =>
+    rw [eval, ← ia, ← ib, capped]
+    generalize capped fits cap a = x
+    generalize capped fits cap b = y
+    obtain ⟨a, xok⟩ := x
+    obtain ⟨b, yok⟩ := y
+    cases xok <;> cases yok <;> simp [Cell.read, arE]
+    by_cases hz : op = .div ∧ b = some 0
+    · simp [hz]
+    · have good : op ≠ .div ∨ b ≠ some 0 := by tauto
+      by_cases valid : within fits (arV op a b) = true
+      · simp [Option.filter, hz, good, valid, preserves _ valid]
+      · simp [Option.filter, hz, good, valid]
+
+/-- With the failure flag, clipping the intermediate 15 to zero cannot make a
+later division report success even though the resulting payload would be zero. -/
+example : let t := Term.calc .div (.calc .mul (.leaf (some (some 5))) (.leaf (some (some 3))))
+              (.leaf (some (some 3)))
+          let fits := fun x : ℚ => decide (|x| < 10)
+          let cap := fun x => if within fits x then x else some 0
+          (capped fits cap t).value = some 0 ∧ (capped fits cap t).read = none := by
+  norm_num [Cell.read, capped, arV, divT, tz, sc, within]
+
+/-- A nonempty trace witnesses all three signature theorems: the live reader
+of column 2 obtains the exact 21/2 from a new compatible version of table 3. -/
+example : let t := {waiting with producer := Function.update waiting.producer 3 (some ⟨2, sig 5⟩)}
+          let w := some (Wire.num (21 / 2))
+          Compatible t ∧ t.consumer (.live 9) 3 = some (sig 5) ∧
+            t.producer 3 = some ⟨2, sig 5⟩ ∧ (sig 5).outputs 2 = some 5 ∧
+            (rendered (fun _ => true) (asTerm ⟨2, sig 5⟩ 2 w)).read = some (some (21 / 2)) := by
+  intro t w
+  have steps : Relation.ReflTransGen Change waiting t := .single waitingStep.2
+  have req : t.consumer (.live 9) 3 = some (sig 5) := rfl
+  have sel : t.producer 3 = some ⟨2, sig 5⟩ := by simp [t]
+  have typed : (sig 5).outputs 2 = some 5 := rfl
+  exact ⟨active_and_live waitingStep.1 steps, req, sel, matching_column waitingStep.1 steps req sel typed,
+    operand_agrees waitingStep.1 steps req sel typed w (fun _ => true)⟩
 
 end Z0laws.Expression
