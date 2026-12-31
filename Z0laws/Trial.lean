@@ -26,7 +26,7 @@ Laws.
 * `whole_list_same`: a list whose rows show every record by no field of it, those marked deleted too, and whose mask hides none of the fields
   `S`: the lists cut to `S` are equal, so any function of them is.
 * `trial_is_the_write`: with facts that are those of the real request, the record as it is and the other records as they are, each word,
-  row, test and field is what the judge of the write says; every word is `allowed` exactly when the rows let the write through (`Admits`).
+  row, test and field is what the judge of the write says of that record (the row of the 403: see the theorem); every word is `allowed` exactly when the rows let the write through (`Admits`).
   `edits_of_the_write`: the fields that a question is about are those of `HookSetEdit.p10_reads`.
 * `nothing_unsaid`: what is read is declared, and what is declared is read.
 
@@ -55,8 +55,9 @@ What the implementation must do (each a test):
 Not claimed. Who may ask, and that Bob is there: he is an id that she declares. What stands outside the rows, by which a write that was
 told "allowed" may be refused: the state, said beside the words; a hook, a constraint, the scope of a token, an action only its handler
 may do; a change of the record, the data, the table or the facts since, the instant among them. A record that she makes up is not
-among the records that the rules count (`made_up_record_is_not_counted`): the count is without this one. Which refusal a 403 names where a
-row refuses by the request alone, before any record; a stronger login that would lift it; a 404 in its place where Bob's get does not show
+among the records that the rules count (`made_up_record_is_not_counted`): the count is without this one. The row that a 403
+names where the request alone is refused (by a deny row, or because no allow row that may match it is there or gives a field that
+changes): there the effect is the same, and the row need not be. A stronger login that would lift it; a 404 in its place where Bob's get does not show
 him the record. That "waits" is true: it rests on the votes put in (`Controls.approvedBy`, `Controls.word_waits`). That a row which the
 declared facts rule out need not be asked for what it reads: here it is. The order of a list, the time an answer takes, SQL. A test in a
 row that reads other data by itself, not through an input.
@@ -593,7 +594,11 @@ def Admits (w : World F V) (a : Ask F V) (act : Question F V → ℕ → Option 
 /-- **trial_is_the_write.** The trial has computed. The real request has the facts that were declared (`act`), and finds the record `r`: the
 stored one, or one that agrees with what she made up, in the SAME world: a record that she makes up is not in the lists that the inputs
 read, and the write on it, once it is stored, may count it (`made_up_record_is_not_counted`). Then all that the trial said is what the
-judge says of that request, and every word is `allowed` exactly when the rows let it through. -/
+judge, record by record, says of that request, and every word is `allowed` exactly when the rows let it through.
+
+Of the refusal that the write itself answers: the effect is this one always; the row is this one only where the request alone is not
+refused. It is refused alone by a deny row, or because no allow row that may match it is there or gives a field that changes; the write
+then names its row by the stored record, whichever record the first word that is not `allowed` is of. -/
 theorem trial_is_the_write {e : Eyes F V} {w : World F V} {a : Ask F V} {st : Bool} {wr ap lk : List (Said F)}
     (ht : trial e w a = .told st wr ap lk) {r : Rec F V}
     (hr : match a.made with
