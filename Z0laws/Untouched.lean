@@ -11,9 +11,10 @@ to give two sentences to a person: "this changes nothing for them", and "this ro
 Model. A request and its record are ONE map from names to values (`Controls.Rec`): `$actor.id`, `$request.action` and the
 other facts are fields of it beside the fields of the record. `known` lists the facts that are known, `Cnd.blind known` is
 the judge by them alone (Go's `Plan.fixed`), `Cnd.ev σ r` the judge of the request on the record and the data, and
-`Controls.known_sound` joins the two. A fact that is known to be EMPTY is not in `known`: a test of it is UNKNOWN here.
-A row is allow or deny, a condition, and the fields that it gives (`none`: no limit). Two rows are one row when these
-three are the same, each input that the condition names written out in its place; the key is no part of it.
+`Controls.known_sound` joins the two. A fact that is known to be EMPTY is not in `known`: `blind` leaves a test of it UNKNOWN,
+and `may` alone knows of it. A row is allow or deny, a condition, the fields that it gives (`none`: no limit), and the mark
+for visitors. Two rows are one row when these four are the same, each input that the condition names written out in its
+place; the key and the order are no part of it. A visitor meets the deny rows and the marked allow rows (`forVisitor`).
 `word` is the answer for a request that asks for the fields `S`: `[]` is the bare admission, `[f]` says whether `f` is open,
 the changed fields say whether a write passes. UNKNOWN of a deny row refuses, as `untold` (`allowed_iff`).
 
@@ -24,34 +25,54 @@ Laws.
   the same rows, so whatever is computed from the SET of them agrees.
 * `one_stranger_is_enough`: `$actor.id` tested for equality alone (`EqOnly`), an id that a condition does not name has the
   answer of each other one, for what the known facts decide. `untouched_for_everybody`: the ids that the CHANGED rows name,
-  and one other, stand for everybody.
+  and one other, stand for everybody who has an id.
 * `idle_sound`: an allow row that is FALSE by the known facts, or stands in a table that refuses by them, or beside
   ANOTHER allow row that is TRUE by them and limits no field, can be taken away: one word, for every record and all
   fields. `idle_for_everybody`: here the ids that ANY row of the table names are asked, and one other: the row alone is
   not enough (`idle_unasked_name_breaks`).
+* `never_sound`: a table that refuses by the known facts (`refusesAll`) allows nobody who holds them, on any record; the word may
+  be `refused` or `untold`. `always_sound`: one that allows the fields `S` by the known facts always allows them. To say
+  either of everybody else (`never_for_everybody`, `always_for_everybody`), the one other id is named by NO row of the table,
+  changed or not; the people whom an unchanged row names are not "everybody else".
+* A caller with no id is a visitor, or a request with no actor that is no visitor (a handler as itself, an application with no
+  sign-in). No cell with an id speaks of either (`no_id_is_not_a_stranger`), and leaving the fact "a visitor or not" UNKNOWN beside
+  an id does not cover one. `untouched_where_empty`: the id is known to be empty; when no changed allow row may be TRUE and
+  each changed deny row can only be FALSE, the tables ALLOW the same (`admitted_same`), so a new row for Bob is no change for
+  them. The refusals may differ. `idle_where_empty` is the same of an idle row.
 
 Controls. `unknown_change_touches`, `named_stranger_breaks`, `order_breaks`, `fact_as_name_breaks`,
 `defaulted_fact_breaks`, `idle_needs_the_deny`, `idle_unasked_name_breaks`, `limited_cover_breaks`,
-`two_idle_rows_break`, `other_row_is_named`. Witnesses: `bob_alone_is_touched`, `closed_row_is_idle`, `covered_row_is_idle`.
+`two_idle_rows_break`, `deny_row_is_not_idle`, `never_breaks`, `always_breaks`, `no_id_is_not_a_stranger`, `mark_is_of_the_row`,
+`other_row_is_named`. Witnesses: `bob_alone_is_touched`, `closed_row_is_idle`, `covered_row_is_idle`, `never_and_always`,
+`bobs_row_leaves_the_rest`, `idle_for_visitors`.
 
 What the implementation must do (each a test):
 * `known` holds only what is true of every request that the sentence is about. A fact that was not asked (the handler,
-  the kind of the token, a visitor, whether the actor is an owner when that cannot be read) is UNKNOWN, never its zero
-  value, or each of its values is asked (`defaulted_fact_breaks`);
+  the kind of the token) is UNKNOWN, never its zero value, or each of its values is asked (`defaulted_fact_breaks`). Whether the
+  actor is an owner has a third value, "cannot be read": a sentence about owners and the others is not about it;
+* one word is one question, and a request may ask several: an edit that moves the status is judged as the action, and as a
+  patch where it changes more; a write is judged on the record before and after it; a list shows by the rows of a get. A
+  request passes when all of its questions do, so it is untouched when EVERY cell that it asks is, and "Bob, patch: never"
+  is no sentence about each PATCH that Bob sends;
+* the laws are of one cell `rest`. "Nobody else" is the conjunction over the whole grid: every kind, the unknown one among
+  them; an owner and not; every action name of the resource, the reads and the declared ones among them; and the two cells
+  with no id, a visitor (both tables `forVisitor`) and nobody (all rows). A fact with a value that the grid lacks is left
+  out of `known`;
+* in a cell with no id an allow row counts as unchanged when it cannot be TRUE, a deny row when it is FALSE: UNKNOWN refuses;
 * `$actor.id` is compared by `eq`, `ne`, `in`, `not_in` alone, with ids, facts, `null` and what is not known; the save
   refuses an order on it. The equality is the judge's own;
 * the named ids are read from every condition, on either side of a comparison. Compared with another fact, an id that is
   the value of that fact counts as named (`fact_as_name_breaks`);
 * a changed input changes every row that reads it;
-* a row is said to be idle by itself: two rows that cover each other cannot both go (`two_idle_rows_break`).
+* only an allow row is said to be idle (`deny_row_is_not_idle`), and by itself: two rows that cover each other cannot both
+  go (`two_idle_rows_break`).
 
 Not claimed. Which row a refusal names (`other_row_is_named`), nor which row it comes nearest to. What is computed from
 the rows that are FALSE too: the fields that an audit row keeps no value of are read from the whole table. The mask of an
 answer is the word of a `get`: a cell of its own. That a table is within the bounds of its size. A comparison of
 `$actor.id` with a field of the record is UNKNOWN by the known facts: it is never the ground of either sentence, and
-nothing is said of it. The converse: a person who is not called untouched may be so. The hook, a unique index, the scope
-of a token. A visitor, for whom only some allow rows count, has no id: `untouched_sound` and `idle_sound` hold of the rows that
-are left for a visitor, the two laws for everybody do not speak of one.
+nothing is said of it. The converse: a person who is not called untouched may be so, and a cell that is not decided
+(neither never nor always) is no promise that both answers occur, nor that it is the record which decides. The hook, a unique index, the scope of a token.
 -/
 
 namespace Z0Laws.Untouched
@@ -67,6 +88,8 @@ structure Row (F V : Type) where
   when : Cnd F V
   /-- The fields that an allow row gives; `none` is no limit, and `some []` gives none. -/
   fields : Option (List F) := none
+  /-- The mark for visitors, of an allow row: only a marked one may let a visitor in. -/
+  anonymous : Bool := false
 
 def Row.gives (w : Row F V) (f : F) : Bool := w.fields.all fun l => decide (f ∈ l)
 
@@ -169,11 +192,11 @@ def isSetT (x : F) : Test F V where
 
 /-- The condition compares the id `i` for equality alone, and names no id outside `names`. Of each of its tests: it does not
 read `i`; or the known facts do not decide it, as it reads other data or a name that is not known (a field of the record);
-or it asks whether there is an id; or it is an `amongT`, whose values, and the known values that it compares, are in
-`names`. -/
+or it asks whether there is an id; or it is an `amongT`: the values that the id is compared with are in `names`, and so are the known
+values of the other names in it. -/
 def EqOnly (i : F) (names : List V) (rest : List (F × V)) : Cnd F V → Prop
   | .test t => i ∉ t.reads ∨ t.data = true ∨ (∃ f ∈ t.reads, f ≠ i ∧ f ∉ rest.map Prod.fst) ∨ t = isSetT i ∨
-      ∃ x vs gs, t = amongT x vs gs ∧ (∀ v ∈ vs, v ∈ names) ∧ ∀ g ∈ x :: gs, g ≠ i → ∀ v, (g, v) ∈ rest → v ∈ names
+      ∃ x vs gs, t = amongT x vs gs ∧ (x = i → ∀ v ∈ vs, v ∈ names) ∧ ∀ g ∈ x :: gs, g ≠ i → ∀ v, (g, v) ∈ rest → v ∈ names
   | .and a b | .or a b => EqOnly i names rest a ∧ EqOnly i names rest b
   | .not a => EqOnly i names rest a
 
@@ -241,7 +264,7 @@ theorem one_stranger_is_enough {i : F} {names : List V} {rest : List (F × V)} {
           have h1 : (z ∈ vs ∨ ∃ g ∈ gs, only (x :: gs) (hand ((x, z) :: rest)) g = some z) ↔ x ∈ gs := by
             constructor
             · rintro (hv | ⟨g, hg, e⟩)
-              · exact absurd (hvs z hv) hz
+              · exact absurd (hvs rfl z hv) hz
               · rw [hin g hg] at e
                 by_cases hgi : g = x
                 · exact hgi ▸ hg
@@ -354,6 +377,177 @@ theorem idle_for_everybody [DecidableEq V] {pre post : List (Row F V)} {w : Row 
     · exact .inr (.inl ⟨d, hd, hda, (hb d (hsub d hd)).trans hdt⟩)
     · exact .inr (.inr ⟨c, hc, hca, hcf, (hb c (hsub c hc)).trans hct⟩)
 
+/-! ## Before never, and always -/
+
+/-- **never_sound.** The table refuses by the known facts: no request that holds them is allowed, whatever the record, the data and the
+fields. Which refusal it is, is not said: with every allow row FALSE and a deny row UNKNOWN it is `untold`. -/
+theorem never_sound {T : List (Row F V)} {known : List (F × V)} (h : refusesAll known T = true) {r : Rec F V}
+    (hr : Holds known r) (σ : Snap F V) (S : List F) : word T (Row.ev σ r) S ≠ .allowed := by
+  intro hc
+  obtain ⟨⟨w, hw, hwa, hwt⟩, hd, -⟩ := (allowed_iff ..).1 hc
+  simp only [refusesAll, Bool.or_eq_true, List.any_eq_true, List.all_eq_true, Bool.and_eq_true, Bool.not_eq_true',
+    beq_iff_eq] at h
+  rcases h with ⟨d, hdT, hda, hdt⟩ | h
+  · have := (hd d hdT hda).symm.trans (known_sound hr σ _ _ hdt); cases this
+  · rcases h w hw with e | e
+    · rw [hwa] at e; cases e
+    · have := hwt.symm.trans (known_sound hr σ _ _ e); cases this
+
+/-- **always_sound.** The table judged by the known facts alone allows the fields `S`: an allow row is TRUE, every deny row is FALSE and each
+field of `S` is given by an allow row that is TRUE (`allowed_iff`). Then each request that holds the facts is allowed them. With
+`S = []` this is the bare admission, and no promise of a field. -/
+theorem always_sound {T : List (Row F V)} {known : List (F × V)} {S : List F} (h : word T (Row.blind known) S = .allowed)
+    {r : Rec F V} (hr : Holds known r) (σ : Snap F V) : word T (Row.ev σ r) S = .allowed := by
+  obtain ⟨⟨w, hw, hwa, hwt⟩, hd, hf⟩ := (allowed_iff ..).1 h
+  refine (allowed_iff ..).2 ⟨⟨w, hw, hwa, known_sound hr σ _ _ hwt⟩, fun d hdT hda => known_sound hr σ _ _ (hd d hdT hda), ?_⟩
+  exact fun f hfS => let ⟨c, hc, hca, hct, hcg⟩ := hf f hfS
+    ⟨c, hc, hca, known_sound hr σ _ _ hct, hcg⟩
+
+section Everybody
+variable [DecidableEq V] {T : List (Row F V)} {i : F} {names : List V} {rest : List (F × V)} {z a : V}
+
+/-- **never_for_everybody.** One id that NO row of the table names is asked, a row that did not change included: "never" for it is
+"never" for each other one that no row names. -/
+theorem never_for_everybody (hn : ∀ x ∈ T, EqOnly i names rest x.when) (hz : z ∉ names)
+    (h : refusesAll ((i, z) :: rest) T = true) (ha : a ∉ names) {r : Rec F V} (hr : Holds ((i, a) :: rest) r) (σ : Snap F V)
+    (S : List F) : word T (Row.ev σ r) S ≠ .allowed := by
+  refine never_sound ?_ hr σ S
+  have hb : ∀ x ∈ T, x.blind ((i, z) :: rest) = x.blind ((i, a) :: rest) := fun x hx =>
+    one_stranger_is_enough hz ha _ (hn x hx)
+  simp only [refusesAll, Bool.or_eq_true, List.any_eq_true, List.all_eq_true] at h ⊢
+  exact h.imp (fun ⟨d, hd, hdt⟩ => ⟨d, hd, by rw [← hb d hd]; exact hdt⟩) fun h w hw => by rw [← hb w hw]; exact h w hw
+
+/-- **always_for_everybody.** The same of "always". -/
+theorem always_for_everybody {S : List F} (hn : ∀ x ∈ T, EqOnly i names rest x.when) (hz : z ∉ names)
+    (h : word T (Row.blind ((i, z) :: rest)) S = .allowed) (ha : a ∉ names) {r : Rec F V} (hr : Holds ((i, a) :: rest) r)
+    (σ : Snap F V) : word T (Row.ev σ r) S = .allowed := by
+  refine always_sound ?_ hr σ
+  have hb : ∀ x ∈ T, x.blind ((i, z) :: rest) = x.blind ((i, a) :: rest) := fun x hx =>
+    one_stranger_is_enough hz ha _ (hn x hx)
+  obtain ⟨⟨w, hw, hwa, hwt⟩, hd, hf⟩ := (allowed_iff ..).1 h
+  exact (allowed_iff ..).2 ⟨⟨w, hw, hwa, hb w hw ▸ hwt⟩, fun d hdT hda => hb d hdT ▸ hd d hdT hda, fun f hfS =>
+    let ⟨c, hc, hca, hct, hcg⟩ := hf f hfS; ⟨c, hc, hca, hb c hc ▸ hct, hcg⟩⟩
+
+end Everybody
+
+/-! ## A caller with no id
+
+A visitor, and a request with no actor that is no visitor. "The id is empty" is a fact, and `blind` has no word for it: it leaves a
+test of it UNKNOWN. `may` has: it says which of the three values a condition can still take. -/
+
+/-- The table that a visitor meets: the deny rows, and the allow rows with the mark. -/
+def forVisitor (T : List (Row F V)) : List (Row F V) := T.filter fun w => !w.allow || w.anonymous
+
+omit [DecidableEq F] in
+theorem visitor_changed {T T' : List (Row F V)} {w : Row F V} :
+    Changed (forVisitor T) (forVisitor T') w ↔ Changed T T' w ∧ (w.allow = true → w.anonymous = true) := by
+  simp only [Changed, forVisitor, List.mem_filter, Bool.or_eq_true, Bool.not_eq_true']
+  cases w.allow <;> cases w.anonymous <;> simp
+
+/-- The value `v` is possible for the condition, by the facts `known` and the names `empty` that are known to hold nothing. A test that
+reads these alone is judged; each other test may be anything. -/
+def may (known : List (F × V)) (empty : List F) (v : Option Bool) : Cnd F V → Bool
+  | .test t => !(!t.data && t.reads.all fun f => decide (f ∈ empty) || (hand known f).isSome) ||
+      t.val none (only t.reads (hand known)) == v
+  | .and a b => [none, some true, some false].any fun x => [none, some true, some false].any fun y =>
+      Z0laws.Cond3.kAnd x y == v && may known empty x a && may known empty y b
+  | .or a b => [none, some true, some false].any fun x => [none, some true, some false].any fun y =>
+      Z0laws.Cond3.kOr x y == v && may known empty x a && may known empty y b
+  | .not a => may known empty (v.map (!·)) a
+
+/-- The value that a condition has is a possible one. -/
+theorem may_sound {known : List (F × V)} {empty : List F} {r : Rec F V} (hr : Holds known r) (he : ∀ f ∈ empty, r f = none)
+    (σ : Snap F V) : ∀ c : Cnd F V, may known empty (c.ev σ r) c = true
+  | .test t => by
+    rw [may, Bool.or_eq_true, or_iff_not_imp_left]
+    intro h
+    simp only [Bool.not_eq_true', Bool.not_eq_false, Bool.and_eq_true, List.all_eq_true, Bool.or_eq_true,
+      decide_eq_true_eq] at h
+    have : only t.reads (hand known) = only t.reads r := only_congr fun f hf => by
+      by_cases hs : (hand known f).isSome = true
+      · exact (hand_eq hr hs).symm
+      · rw [he f ((h.2 f hf).resolve_right hs)]; simpa using hs
+    simp [Cnd.ev, Test.on, h.1, this]
+  | .not a => by
+    have := may_sound hr he σ a
+    simp only [may, Cnd.ev, Option.map_map]
+    rwa [show ((!·) ∘ (!·) : Bool → Bool) = id from funext Bool.not_not, Option.map_id, id]
+  | .and a b | .or a b => by
+    have ha := may_sound hr he σ a; have hb := may_sound hr he σ b
+    have hm : ∀ x : Option Bool, x ∈ [none, some true, some false] := by decide
+    simp only [may, Cnd.ev, List.any_eq_true]
+    exact ⟨a.ev σ r, hm _, b.ev σ r, hm _, by simp [ha, hb]⟩
+
+/-- **admitted_same.** Where no changed allow row is TRUE and every changed deny row is FALSE, the two tables allow the same fields. The refusals
+may differ: a new allow row that is UNKNOWN turns `refused` into `untold`. -/
+theorem admitted_same {T T' : List (Row F V)} {val : Row F V → Option Bool}
+    (ha : ∀ w, Changed T T' w → w.allow = true → val w ≠ some true)
+    (hd : ∀ w, Changed T T' w → w.allow = false → val w = some false) (S : List F) :
+    word T val S = .allowed ↔ word T' val S = .allowed := by
+  have hA : ∀ w, w.allow = true → val w = some true → (w ∈ T ↔ w ∈ T') := fun w h1 h2 => by
+    by_contra hc; exact ha w (by unfold Changed; tauto) h1 h2
+  have hD : ∀ w, w.allow = false → val w ≠ some false → (w ∈ T ↔ w ∈ T') := fun w h1 h2 => by
+    by_contra hc; exact h2 (hd w (by unfold Changed; tauto) h1)
+  have side : ∀ {A B : List (Row F V)}, (∀ w, w.allow = true → val w = some true → (w ∈ A ↔ w ∈ B)) →
+      (∀ w, w.allow = false → val w ≠ some false → (w ∈ A ↔ w ∈ B)) → word A val S = .allowed → word B val S = .allowed := by
+    intro A B hA hD h
+    obtain ⟨⟨w, hw, hwa, hwt⟩, hd, hf⟩ := (allowed_iff ..).1 h
+    refine (allowed_iff ..).2 ⟨⟨w, (hA w hwa hwt).1 hw, hwa, hwt⟩, fun d hdB hda => ?_, fun f hfS => ?_⟩
+    · by_contra hc; exact hc (hd d ((hD d hda hc).2 hdB) hda)
+    · obtain ⟨c, hc, hca, hct, hcg⟩ := hf f hfS
+      exact ⟨c, (hA c hca hct).1 hc, hca, hct, hcg⟩
+  exact ⟨side hA hD, side (fun w h1 h2 => (hA w h1 h2).symm) fun w h1 h2 => (hD w h1 h2).symm⟩
+
+/-- **untouched_where_empty.** The cell of a caller with no id, `empty` its names that hold nothing. No changed allow row may be TRUE, and
+each changed deny row can only be FALSE: the tables allow the same, on every record. For a visitor both tables are `forVisitor`. -/
+theorem untouched_where_empty {T T' : List (Row F V)} {known : List (F × V)} {empty : List F}
+    (h : ∀ w, Changed T T' w → if w.allow then may known empty (some true) w.when = false
+      else may known empty (some true) w.when = false ∧ may known empty none w.when = false)
+    {r : Rec F V} (hr : Holds known r) (he : ∀ f ∈ empty, r f = none) (σ : Snap F V) (S : List F) :
+    word T (Row.ev σ r) S = .allowed ↔ word T' (Row.ev σ r) S = .allowed := by
+  refine admitted_same (fun w hw ha hv => ?_) (fun w hw ha => ?_) S <;>
+    have hm := may_sound hr he σ w.when <;> have h := h w hw
+  · simp only [ha, ite_true] at h
+    rw [show w.when.ev σ r = some true from hv, h] at hm; cases hm
+  · simp only [ha, Bool.false_eq_true, ite_false] at h
+    rcases hv : w.when.ev σ r with _ | _ | _
+    · rw [hv, h.2] at hm; cases hm
+    · exact hv
+    · rw [hv, h.1] at hm; cases hm
+
+/-- The row `w` opens nothing in the cell of a caller with no id: it cannot be TRUE; or a deny row cannot be FALSE; or another allow row that
+limits no field can only be TRUE. -/
+def idleWhereEmpty (known : List (F × V)) (empty : List F) (others : List (Row F V)) (w : Row F V) : Bool :=
+  !may known empty (some true) w.when || others.any (fun d => !d.allow && !may known empty (some false) d.when) ||
+    others.any fun c => c.allow && c.fields.isNone && !may known empty none c.when && !may known empty (some false) c.when
+
+/-- **idle_where_empty.** Such an allow row is taken away, and the table allows the same, on every record. -/
+theorem idle_where_empty {pre post : List (Row F V)} {w : Row F V} {known : List (F × V)} {empty : List F}
+    (hw : w.allow = true) (h : idleWhereEmpty known empty (pre ++ post) w = true)
+    {r : Rec F V} (hr : Holds known r) (he : ∀ f ∈ empty, r f = none) (σ : Snap F V) (S : List F) :
+    word (pre ++ w :: post) (Row.ev σ r) S = .allowed ↔ word (pre ++ post) (Row.ev σ r) S = .allowed := by
+  have hm : ∀ x : Row F V, ∀ v, may known empty v x.when = false → x.ev σ r ≠ v := fun x v hf hv => by
+    have := may_sound hr he σ x.when
+    rw [show x.when.ev σ r = v from hv, hf] at this; cases this
+  have hin : ∀ x, x ∈ pre ++ w :: post ↔ x = w ∨ x ∈ pre ++ post := fun x => by
+    simp only [List.mem_append, List.mem_cons]; tauto
+  simp only [idleWhereEmpty, Bool.or_eq_true, List.any_eq_true, Bool.and_eq_true, Bool.not_eq_true',
+    Option.isNone_iff_eq_none] at h
+  simp only [allowed_iff, hin]
+  rcases h with (h | ⟨d, hd, hda, hdf⟩) | ⟨c, hc, ⟨⟨hca, hcf⟩, hcn⟩, hcF⟩
+  · have := hm w _ h
+    aesop
+  · exact ⟨fun h => absurd (h.2.1 d (.inr hd) hda) (hm d _ hdf), fun h => absurd (h.2.1 d hd hda) (hm d _ hdf)⟩
+  · have hct : c.ev σ r = some true := by
+      rcases hv : c.ev σ r with _ | _ | _
+      · exact absurd hv (hm c _ hcn)
+      · exact absurd hv (hm c _ hcF)
+      · rfl
+    have hg : ∀ f, c.gives f = true := fun f => by simp [Row.gives, hcf]
+    exact ⟨fun h => ⟨⟨c, hc, hca, hct⟩, fun d hd => h.2.1 d (.inr hd), fun f _ => ⟨c, hc, hca, hct, hg f⟩⟩,
+      fun h => ⟨⟨c, .inr hc, hca, hct⟩, fun d hd hda => hd.elim (fun e => by rw [e, hw] at hda; cases hda) fun hd => h.2.1 d hd hda,
+        fun f _ => ⟨c, .inr hc, hca, hct, hg f⟩⟩⟩
+
 /-! ## Witnesses and controls: a bill
 
 Names: who asks (0), the action (1: a get is 1, an approval is 2), an owner or not (2), the handler (3); of the bill the
@@ -376,10 +570,10 @@ def ask (who owner amount by_ : ℕ) (handler : ℕ := 0) : Rec ℕ ℕ := fun f
 def facts : List (ℕ × ℕ) := [(1, 2), (2, 0)]
 
 /-- "Bob approves up to 100"; owners do what they like; nobody approves their own; a deny row that reads other data. -/
-def bobTo (n : ℕ) : Row ℕ ℕ := ⟨true, .and (among 0 [7]) (.and approves (upTo n)), none⟩
-def owners : Row ℕ ℕ := ⟨true, .and anId isOwner, none⟩
-def notOwn : Row ℕ ℕ := ⟨false, .and own approves, none⟩
-def noOther5 : Row ℕ ℕ := ⟨false, .not other5, none⟩
+def bobTo (n : ℕ) : Row ℕ ℕ := ⟨true, .and (among 0 [7]) (.and approves (upTo n)), none, false⟩
+def owners : Row ℕ ℕ := ⟨true, .and anId isOwner, none, false⟩
+def notOwn : Row ℕ ℕ := ⟨false, .and own approves, none, false⟩
+def noOther5 : Row ℕ ℕ := ⟨false, .not other5, none, false⟩
 
 theorem changed_cons {T : List (Row ℕ ℕ)} {v v' w : Row ℕ ℕ} (h : Changed (v :: T) (v' :: T) w) : w = v ∨ w = v' := by
   simp only [Changed, List.mem_cons] at h; tauto
@@ -419,14 +613,14 @@ theorem bob_alone_is_touched :
 /-- **unknown_change_touches.** Control of `untouched_sound`: a changed row that is only UNKNOWN by the known facts. "Up to 100"
 becomes "up to 200" for all: on a bill of 50 both allow it, on one of 150 they differ. -/
 theorem unknown_change_touches :
-    let old : Row ℕ ℕ := ⟨true, upTo 100, none⟩
-    let new_ : Row ℕ ℕ := ⟨true, upTo 200, none⟩
+    let old : Row ℕ ℕ := ⟨true, upTo 100, none, false⟩
+    let new_ : Row ℕ ℕ := ⟨true, upTo 200, none, false⟩
     old.blind ((0, 9) :: facts) = none ∧ new_.blind ((0, 9) :: facts) = none ∧
       word [old] (Row.ev σ0 (ask 9 0 50 7)) [] = word [new_] (Row.ev σ0 (ask 9 0 50 7)) [] ∧
       word [old] (Row.ev σ0 (ask 9 0 150 7)) [] = .refused ∧ word [new_] (Row.ev σ0 (ask 9 0 150 7)) [] = .allowed := by decide
 
 /-- "Everybody but Carol". -/
-def butCarol : Row ℕ ℕ := ⟨true, .not (among 0 [8]), none⟩
+def butCarol : Row ℕ ℕ := ⟨true, .not (among 0 [8]), none, false⟩
 
 /-- **named_stranger_breaks.** Control of `one_stranger_is_enough`: the one other person who is asked is Carol, whom the new row
 names. It is FALSE for her, and opens every bill to Dave. The tests are equalities, and Carol is all that they name. -/
@@ -438,27 +632,27 @@ theorem named_stranger_breaks :
 /-- **order_breaks.** Control of `EqOnly`: an order on ids. The row "the id is under 8" names 8 alone, and it is FALSE for 8 and for the
 stranger 9; for the stranger 5 it is TRUE. -/
 theorem order_breaks :
-    let w : Row ℕ ℕ := ⟨true, .test { reads := [0], val := fun _ r => (r 0).map fun x => decide (x < 8) }, none⟩
+    let w : Row ℕ ℕ := ⟨true, .test { reads := [0], val := fun _ r => (r 0).map fun x => decide (x < 8) }, none, false⟩
     w.blind ((0, 8) :: facts) = some false ∧ w.blind ((0, 9) :: facts) = some false ∧
       word [] (Row.ev σ0 (ask 5 0 50 7)) [] = .refused ∧ word [w] (Row.ev σ0 (ask 5 0 50 7)) [] = .allowed := by decide
 
 /-- **fact_as_name_breaks.** Control of the last clause of `EqOnly`: the id is compared with another known fact, the action, and no
 literal is there. It is FALSE for the stranger 9, and TRUE for one whose id is the value of that fact. -/
 theorem fact_as_name_breaks :
-    let w : Row ℕ ℕ := ⟨true, among 0 [] [1], none⟩
+    let w : Row ℕ ℕ := ⟨true, among 0 [] [1], none, false⟩
     w.blind ((0, 9) :: facts) = some false ∧
       word [] (Row.ev σ0 (ask 2 0 50 7)) [] = .refused ∧ word [w] (Row.ev σ0 (ask 2 0 50 7)) [] = .allowed := by decide
 
 /-- **defaulted_fact_breaks.** Control of `Holds`: the grid did not ask the handler, and took it as none (0). A new deny row on the
 handler 4 is FALSE so, and it refuses what comes through that handler. Left out of the known facts it is UNKNOWN. -/
 theorem defaulted_fact_breaks :
-    let w : Row ℕ ℕ := ⟨false, among 3 [4], none⟩
-    let T : List (Row ℕ ℕ) := [⟨true, always true, none⟩]
+    let w : Row ℕ ℕ := ⟨false, among 3 [4], none, false⟩
+    let T : List (Row ℕ ℕ) := [⟨true, always true, none, false⟩]
     w.blind ((0, 9) :: (3, 0) :: facts) = some false ∧ w.blind ((0, 9) :: facts) = none ∧
       word T (Row.ev σ0 (ask 9 0 50 7 4)) [] = .allowed ∧ word (w :: T) (Row.ev σ0 (ask 9 0 50 7 4)) [] = .refused := by decide
 
 /-- "Only an owner": it refuses all who are none. -/
-def onlyOwner : Row ℕ ℕ := ⟨false, .not isOwner, none⟩
+def onlyOwner : Row ℕ ℕ := ⟨false, .not isOwner, none, false⟩
 
 /-- **closed_row_is_idle.** Bob's row beside "only an owner" opens nothing, for anybody who is no owner, on any bill; and
 it is not idle for a Bob who is an owner. -/
@@ -479,7 +673,7 @@ theorem closed_row_is_idle :
 away refuses him. A deny row that is only UNKNOWN is no ground: "not a bill of over 80" (`not upTo 80`) leaves him a bill of
 50, and takes one of 90. -/
 theorem idle_needs_the_deny :
-    let high : Row ℕ ℕ := ⟨false, .not (upTo 80), none⟩
+    let high : Row ℕ ℕ := ⟨false, .not (upTo 80), none, false⟩
     idle ((0, 7) :: facts) [] (bobTo 100) = false ∧ idle ((0, 7) :: facts) [high] (bobTo 100) = false ∧
       high.blind ((0, 7) :: facts) = none ∧
       word [bobTo 100] (Row.ev σ0 (ask 7 0 50 9)) [] = .allowed ∧ word [] (Row.ev σ0 (ask 7 0 50 9)) [] = .refused ∧
@@ -488,8 +682,8 @@ theorem idle_needs_the_deny :
 
 /-- **covered_row_is_idle.** Everybody may already do all; Bob's row, also one that gives some fields alone, opens nothing. -/
 theorem covered_row_is_idle :
-    let all_ : Row ℕ ℕ := ⟨true, anId, none⟩
-    let w : Row ℕ ℕ := ⟨true, .and (among 0 [7]) (upTo 100), some [10]⟩
+    let all_ : Row ℕ ℕ := ⟨true, anId, none, false⟩
+    let w : Row ℕ ℕ := ⟨true, .and (among 0 [7]) (upTo 100), some [10], false⟩
     idle ((0, 7) :: facts) [all_] w = true ∧ w.blind ((0, 7) :: facts) = none ∧ refusesAll ((0, 7) :: facts) [w, all_] = false ∧
       ∀ r, Holds ((0, 7) :: facts) r → ∀ σ S, word [w, all_] (Row.ev σ r) S = word [all_] (Row.ev σ r) S :=
   ⟨by decide, by decide, by decide, fun _ hr σ S => idle_sound (pre := []) (post := [_]) rfl (by decide) hr σ S⟩
@@ -498,7 +692,7 @@ theorem covered_row_is_idle :
 "everybody but Carol" it is idle for the stranger 9. Asked of the ids that the row itself names, that would be all. For Carol it
 is not idle: it opens every bill to her. So the ids that the OTHER rows name are asked too. -/
 theorem idle_unasked_name_breaks :
-    let w : Row ℕ ℕ := ⟨true, anId, none⟩
+    let w : Row ℕ ℕ := ⟨true, anId, none, false⟩
     EqOnly 0 [] facts w.when ∧ idle ((0, 9) :: facts) [butCarol] w = true ∧ idle ((0, 8) :: facts) [butCarol] w = false ∧
       word [w, butCarol] (Row.ev σ0 (ask 8 0 50 7)) [] = .allowed ∧ word [butCarol] (Row.ev σ0 (ask 8 0 50 7)) [] = .refused :=
   ⟨.inr <| .inr <| .inr <| .inl rfl, by decide, by decide, by decide, by decide⟩
@@ -506,8 +700,8 @@ theorem idle_unasked_name_breaks :
 /-- **limited_cover_breaks.** Control of the mask in `idle`: the row that is TRUE beside gives the amount (10) alone. Taking the
 row without a limit away keeps the admission, and closes who made the bill (11). -/
 theorem limited_cover_breaks :
-    let c : Row ℕ ℕ := ⟨true, anId, some [10]⟩
-    let w : Row ℕ ℕ := ⟨true, among 0 [7], none⟩
+    let c : Row ℕ ℕ := ⟨true, anId, some [10], false⟩
+    let w : Row ℕ ℕ := ⟨true, among 0 [7], none, false⟩
     c.blind ((0, 7) :: facts) = some true ∧ idle ((0, 7) :: facts) [c] w = false ∧
       word [w, c] (Row.ev σ0 (ask 7 0 50 9)) [] = .allowed ∧ word [c] (Row.ev σ0 (ask 7 0 50 9)) [] = .allowed ∧
       word [w, c] (Row.ev σ0 (ask 7 0 50 9)) [11] = .allowed ∧ word [c] (Row.ev σ0 (ask 7 0 50 9)) [11] = .refused := by decide
@@ -515,18 +709,115 @@ theorem limited_cover_breaks :
 /-- **two_idle_rows_break.** Two rows that each allow all: each is idle beside the other, not alone (a row is no cover of itself), and
 without both nobody passes. -/
 theorem two_idle_rows_break :
-    let w : Row ℕ ℕ := ⟨true, anId, none⟩
-    let w' : Row ℕ ℕ := ⟨true, always true, none⟩
+    let w : Row ℕ ℕ := ⟨true, anId, none, false⟩
+    let w' : Row ℕ ℕ := ⟨true, always true, none, false⟩
     idle ((0, 7) :: facts) [w'] w = true ∧ idle ((0, 7) :: facts) [w] w' = true ∧ idle ((0, 7) :: facts) [] w = false ∧
       word [w, w'] (Row.ev σ0 (ask 7 0 50 9)) [] = .allowed ∧ word [] (Row.ev σ0 (ask 7 0 50 9)) [] = .refused := by decide
 
 /-- **other_row_is_named.** What `untouched_sound` does not say: the same two deny rows in another order are no change, and the
 first that is TRUE, which a refusal names, is another one (the row that asks the amount, or the one that asks the maker). -/
 theorem other_row_is_named :
-    let d : Row ℕ ℕ := ⟨false, upTo 100, some [10]⟩
-    let e : Row ℕ ℕ := ⟨false, own, some [11]⟩
+    let d : Row ℕ ℕ := ⟨false, upTo 100, some [10], false⟩
+    let e : Row ℕ ℕ := ⟨false, own, some [11], false⟩
     let first (T : List (Row ℕ ℕ)) := (T.find? fun w => !w.allow && w.ev σ0 (ask 7 0 50 7) == some true).map (·.fields)
     (∀ w, ¬ Changed [d, e] [e, d] w) ∧ first [d, e] = some (some [10]) ∧ first [e, d] = some (some [11]) :=
   ⟨fun w h => by simp only [Changed, List.mem_cons, List.not_mem_nil, or_false] at h; tauto, by decide, by decide⟩
+
+/-- **deny_row_is_not_idle.** Control of `w.allow` in `idle_sound`: a deny row that refuses all has the grounds of `idle` (the table refuses),
+and without it everybody passes. -/
+theorem deny_row_is_not_idle :
+    let d : Row ℕ ℕ := ⟨false, always true, none, false⟩
+    let w : Row ℕ ℕ := ⟨true, always true, none, false⟩
+    idle ((0, 7) :: facts) [w] d = true ∧ word [d, w] (Row.ev σ0 (ask 7 0 50 9)) [] = .refused ∧
+      word [w] (Row.ev σ0 (ask 7 0 50 9)) [] = .allowed := by decide
+
+/-- **never_and_always.** Witness: beside "only an owner", never for one who is none, on any bill; "everybody" alone, always, for each field. -/
+theorem never_and_always :
+    refusesAll ((0, 9) :: facts) [onlyOwner, bobTo 100] = true ∧
+      (∀ a ≠ 7, ∀ r, Holds ((0, a) :: facts) r → ∀ σ S, word [onlyOwner, bobTo 100] (Row.ev σ r) S ≠ .allowed) ∧
+      ∀ a r, Holds ((0, a) :: facts) r → ∀ σ f, word [⟨true, anId, none, false⟩] (Row.ev σ r) [f] = .allowed := by
+  refine ⟨by decide, fun a ha r hr σ S => ?_, fun a r hr σ f => ?_⟩
+  · refine never_for_everybody (names := [7]) (z := 9) ?_ (by decide) (by decide) (by simpa using ha) hr σ S
+    simp only [List.mem_cons, List.not_mem_nil, or_false, forall_eq_or_imp, forall_eq]
+    exact ⟨.inl (by simp [amongT]), .inr <| .inr <| .inr <| .inr ⟨0, [7], [], rfl, by simp, by simp⟩, .inl (by simp [amongT]),
+      .inl (by simp)⟩
+  · exact always_for_everybody (names := []) (z := 9) (by simpa using .inr <| .inr <| .inr <| .inl rfl) (by simp) rfl (by simp) hr σ
+
+/-- **never_breaks.** Controls of the two laws of "never". A deny row that is only UNKNOWN ("not a bill of over 80") is no "never": the bill of
+50 passes. The one other person who is asked is Carol, whom a row names: never for her, and Dave passes. And `never` is not `refused`:
+with no allow row and a deny row that is UNKNOWN on a bill of no amount (`{0 ↦ 9, 1 ↦ 2, 2 ↦ 0}`) the word is `untold`. -/
+theorem never_breaks :
+    let high : Row ℕ ℕ := ⟨false, .not (upTo 80), none, false⟩
+    refusesAll ((0, 7) :: facts) [high, bobTo 100] = false ∧
+      word [high, bobTo 100] (Row.ev σ0 (ask 7 0 50 9)) [] = .allowed ∧
+      refusesAll ((0, 8) :: facts) [butCarol] = true ∧ word [butCarol] (Row.ev σ0 (ask 9 0 50 7)) [] = .allowed ∧
+      refusesAll ((0, 9) :: facts) [high] = true ∧ word [high] (Row.ev σ0 (hand ((0, 9) :: facts))) [] = .untold := by decide
+
+/-- **always_breaks.** Controls of `always_sound`: beside a deny row that is only UNKNOWN the known facts do not allow, and a bill of 90 is
+refused; the admission is no promise of a field (who made the bill, 11), where the row gives the amount alone. -/
+theorem always_breaks :
+    let all_ : Row ℕ ℕ := ⟨true, anId, none, false⟩
+    let high : Row ℕ ℕ := ⟨false, .not (upTo 80), none, false⟩
+    let some_ : Row ℕ ℕ := ⟨true, anId, some [10], false⟩
+    word [high, all_] (Row.blind ((0, 9) :: facts)) [] = .untold ∧ word [high, all_] (Row.ev σ0 (ask 9 0 90 7)) [] = .refused ∧
+      word [some_] (Row.blind ((0, 9) :: facts)) [] = .allowed ∧ word [some_] (Row.blind ((0, 9) :: facts)) [11] = .refused ∧
+      word [some_] (Row.ev σ0 (ask 9 0 50 7)) [11] = .refused := by decide
+
+/-! ### Callers with no id -/
+
+/-- The same facts, and no id. -/
+def guest : Rec ℕ ℕ := hand facts
+def denyCarol : Row ℕ ℕ := ⟨false, among 0 [8], none, false⟩
+/-- "Everybody, visitors too". -/
+def pub : Row ℕ ℕ := ⟨true, always true, none, true⟩
+
+/-- **no_id_is_not_a_stranger.** Control of "for everybody": a new row that refuses Carol is FALSE for the stranger 9, and names her alone. The
+comparison with an empty id is UNKNOWN, and a deny row that is UNKNOWN refuses: every visitor, and every request with no actor, loses the
+bill. And an allow row "there is no id" is FALSE for each id, and opens to those who have none. Both are seen in their own cell. -/
+theorem no_id_is_not_a_stranger :
+    let nobody : Row ℕ ℕ := ⟨true, .not anId, none, false⟩
+    denyCarol.blind ((0, 9) :: facts) = some false ∧ EqOnly 0 [8] facts denyCarol.when ∧ Holds facts guest ∧ guest 0 = none ∧
+      word (forVisitor [pub]) (Row.ev σ0 guest) [] = .allowed ∧ word (forVisitor [denyCarol, pub]) (Row.ev σ0 guest) [] = .untold ∧
+      may facts [0] none denyCarol.when = true ∧
+      nobody.blind ((0, 9) :: facts) = some false ∧ word [] (Row.ev σ0 guest) [] = .refused ∧
+      word [nobody] (Row.ev σ0 guest) [] = .allowed ∧ may facts [0] (some true) nobody.when = true :=
+  ⟨by decide, .inr <| .inr <| .inr <| .inr ⟨0, [8], [], rfl, by simp, by simp⟩, by simp [Holds, facts, guest, hand], by decide, by decide,
+    by decide, by decide, by decide, by decide, by decide, by decide⟩
+
+/-- **mark_is_of_the_row.** Control of the mark: beside "everybody" without it, the same row with it is idle for each id, and it opens the bill to
+visitors. In the visitor's own cell it is not idle. -/
+theorem mark_is_of_the_row :
+    let all_ : Row ℕ ℕ := { pub with anonymous := false }
+    idle ((0, 9) :: facts) [all_] pub = true ∧ idleWhereEmpty facts [0] (forVisitor [all_]) pub = false ∧
+      word (forVisitor [pub, all_]) (Row.ev σ0 guest) [] = .allowed ∧
+      word (forVisitor [all_]) (Row.ev σ0 guest) [] = .refused := by decide
+
+/-- **bobs_row_leaves_the_rest.** Witness of `untouched_where_empty`: a new row for Bob, UNKNOWN for a caller with no id, allows them nothing new, on any bill;
+the refusal does turn from `refused` into `untold`. A new deny row that asks for an id beside the name is FALSE there. -/
+theorem bobs_row_leaves_the_rest :
+    let deny' : Row ℕ ℕ := ⟨false, .and anId (among 0 [8]), none, false⟩
+    (∀ r, Holds facts r → r 0 = none → ∀ σ S,
+      word [pub] (Row.ev σ r) S = .allowed ↔ word [deny', pub] (Row.ev σ r) S = .allowed) ∧
+      (∀ r, Holds facts r → r 0 = none → ∀ σ S, word [notOwn] (Row.ev σ r) S = .allowed ↔
+        word [bobTo 100, notOwn] (Row.ev σ r) S = .allowed) ∧
+      (bobTo 100).blind facts = none ∧
+      word [] (Row.ev σ0 guest) [] = .refused ∧ word [bobTo 100] (Row.ev σ0 guest) [] = .untold := by
+  have hc : ∀ {T : List (Row ℕ ℕ)} {v w : Row ℕ ℕ}, Changed T (v :: T) w → w = v := fun h => by
+    simp only [Changed, List.mem_cons] at h; tauto
+  exact ⟨fun r hr h0 σ S => untouched_where_empty (empty := [0]) (fun w hw => hc hw ▸ by decide) hr (by simpa using h0) σ S,
+    fun r hr h0 σ S => untouched_where_empty (empty := [0]) (fun w hw => hc hw ▸ by decide) hr (by simpa using h0) σ S,
+    by decide, by decide, by decide⟩
+
+/-- **idle_for_visitors.** Witness of `idle_where_empty`, by each ground: a row for Bob that has the mark cannot be TRUE; a marked row beside a
+deny row on Carol's id, which is never FALSE; a marked row beside `pub`. -/
+theorem idle_for_visitors :
+    let bob : Row ℕ ℕ := { bobTo 100 with anonymous := true }
+    let some_ : Row ℕ ℕ := ⟨true, upTo 100, none, true⟩
+    idleWhereEmpty facts [0] [] bob = true ∧ idleWhereEmpty facts [0] [denyCarol] some_ = true ∧
+      idleWhereEmpty facts [0] [pub] some_ = true ∧ idleWhereEmpty facts [0] [] some_ = false ∧
+      ∀ r, Holds facts r → r 0 = none → ∀ σ S,
+        word [some_, pub] (Row.ev σ r) S = .allowed ↔ word [pub] (Row.ev σ r) S = .allowed :=
+  ⟨by decide, by decide, by decide, by decide, fun _ hr h0 σ S =>
+    idle_where_empty (empty := [0]) (pre := []) (post := [pub]) rfl (by decide) hr (by simpa using h0) σ S⟩
 
 end Z0Laws.Untouched
