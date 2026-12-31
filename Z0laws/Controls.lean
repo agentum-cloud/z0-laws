@@ -151,7 +151,7 @@ Laws:
   Covered are a count, an aggregate of one field and a list of values, over the LIVE records. A path over an edge is no
   `Read`: over an edge of a resource to itself it goes through deleted records too. The caller's view of it is then the
   whole list, the deleted records with it, which a list shows to whoever asks for them and may read the live ones: the rows
-  cannot tell the two apart. So a path is told where that list is whole (no law here).
+  cannot tell the two apart. So a path is told where that list is whole (`Trial.whole_list_same`).
   A read whose test holds the writer of a record against a list of people read from other records is told where BOTH reads are
   (`told_through_a_told_list`; control `untold_people_tell`: the list is asked by itself, for the read around it does not see
   that it is not told). And a count of VOTES with such a test gives no word at all (`votes_of_a_group_no_word`).
