@@ -38,13 +38,14 @@ Laws.
   sign-in). No cell with an id speaks of either (`no_id_is_not_a_stranger`), and leaving the fact "a visitor or not" UNKNOWN beside
   an id does not cover one. `untouched_where_empty`: the id is known to be empty; when no changed allow row may be TRUE and
   each changed deny row can only be FALSE, the tables ALLOW the same (`admitted_same`), so a new row for Bob is no change for
-  them. The refusals may differ. `idle_where_empty` is the same of an idle row.
+  them. The refusals may differ. `idle_where_empty` is the same of an idle row, and
+  `never_where_empty` of "never": a deny row cannot be FALSE there, or no allow row can be TRUE.
 
 Controls. `unknown_change_touches`, `named_stranger_breaks`, `order_breaks`, `fact_as_name_breaks`,
 `defaulted_fact_breaks`, `idle_needs_the_deny`, `idle_unasked_name_breaks`, `limited_cover_breaks`,
 `two_idle_rows_break`, `deny_row_is_not_idle`, `never_breaks`, `always_breaks`, `no_id_is_not_a_stranger`, `mark_is_of_the_row`,
 `other_row_is_named`. Witnesses: `bob_alone_is_touched`, `closed_row_is_idle`, `covered_row_is_idle`, `never_and_always`,
-`bobs_row_leaves_the_rest`, `idle_for_visitors`.
+`bobs_row_leaves_the_rest`, `idle_for_visitors`, `never_for_visitors` (and its control).
 
 What the implementation must do (each a test):
 * `known` holds only what is true of every request that the sentence is about. A fact that was not asked (the handler,
@@ -515,6 +516,21 @@ theorem untouched_where_empty {T T' : List (Row F V)} {known : List (F × V)} {e
     · exact hv
     · rw [hv, h.1] at hm; cases hm
 
+/-- **never_where_empty.** "Never" in the cell of a caller with no id: a deny row cannot be FALSE there (UNKNOWN refuses too), or no allow row can
+be TRUE. For a visitor `T` is `forVisitor`. As in `never_sound`, which refusal it is, is not said. -/
+theorem never_where_empty {T : List (Row F V)} {known : List (F × V)} {empty : List F}
+    (h : (∃ d ∈ T, d.allow = false ∧ may known empty (some false) d.when = false) ∨
+      ∀ w ∈ T, w.allow = true → may known empty (some true) w.when = false)
+    {r : Rec F V} (hr : Holds known r) (he : ∀ f ∈ empty, r f = none) (σ : Snap F V) (S : List F) :
+    word T (Row.ev σ r) S ≠ .allowed := by
+  intro hc
+  obtain ⟨⟨w, hw, hwa, hwt⟩, hd, -⟩ := (allowed_iff ..).1 hc
+  have hm : ∀ (x : Row F V) v, x.ev σ r = v → may known empty v x.when = true := fun x _ hv => hv ▸ may_sound hr he σ x.when
+  rcases h with ⟨d, hdT, hda, hdf⟩ | h
+  · rw [hm d _ (hd d hdT hda)] at hdf; cases hdf
+  · have := h w hw hwa
+    rw [hm w _ hwt] at this; cases this
+
 /-- The row `w` opens nothing in the cell of a caller with no id: it cannot be TRUE; or a deny row cannot be FALSE; or another allow row that
 limits no field can only be TRUE. -/
 def idleWhereEmpty (known : List (F × V)) (empty : List F) (others : List (Row F V)) (w : Row F V) : Bool :=
@@ -819,5 +835,20 @@ theorem idle_for_visitors :
         word [some_, pub] (Row.ev σ r) S = .allowed ↔ word [pub] (Row.ev σ r) S = .allowed :=
   ⟨by decide, by decide, by decide, by decide, fun _ hr h0 σ S =>
     idle_where_empty (empty := [0]) (pre := []) (post := [pub]) rfl (by decide) hr (by simpa using h0) σ S⟩
+
+/-- **never_for_visitors.** Witness of `never_where_empty`, by each ground, and its control. "Refuse Carol" beside `pub`: never for a visitor, on any
+bill. Bob's row alone: never for a caller with no id. `refusesAll`, to which an empty id is only UNKNOWN, says neither. A deny row that
+may be FALSE there ("not a bill of over 80", beside `pub`) is no ground: a visitor has the bill of 50. -/
+theorem never_for_visitors :
+    let high : Row ℕ ℕ := ⟨false, .not (upTo 80), none, false⟩
+    (∀ r, Holds facts r → r 0 = none → ∀ σ S, word (forVisitor [denyCarol, pub]) (Row.ev σ r) S ≠ .allowed ∧
+      word [bobTo 100] (Row.ev σ r) S ≠ .allowed) ∧
+      refusesAll facts [denyCarol, pub] = false ∧ refusesAll facts [bobTo 100] = false ∧
+      may facts [0] (some false) high.when = true ∧ may facts [0] none high.when = true ∧
+      word (forVisitor [high, pub]) (Row.ev σ0 (Function.update guest 10 (some 50))) [] = .allowed :=
+  ⟨fun _ hr h0 σ S =>
+    ⟨never_where_empty (empty := [0]) (.inl ⟨denyCarol, by simp [forVisitor, denyCarol], rfl, by decide⟩) hr (by simpa using h0) σ S,
+      never_where_empty (empty := [0]) (.inr fun _ hw _ => List.mem_singleton.1 hw ▸ by decide) hr (by simpa using h0) σ S⟩,
+    by decide, by decide, by decide, by decide, by decide⟩
 
 end Z0Laws.Untouched
