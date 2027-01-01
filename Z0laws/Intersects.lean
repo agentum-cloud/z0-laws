@@ -55,12 +55,13 @@ Laws.
   its own, `Cn`, and no statement about `Cond3`'s tables). `names_no_member`, `no_id_in_no_list`, `empty_stamp`: who is
   outside of a list, and an empty stamp. `bare_column_exact_iff`: the column compared as it is, which an index of it serves,
   is wrong for an id written with a capital and for nothing else.
-* A stamp and ONE reference (`eqId`: `user_id eq {"ref": "$record.created_by"}`, either way round, and `ne`). `eq_is_in_one`,
-  `ne_is_not_in_one`: it is the atom above over the list of one, whose member, if it is empty, makes it NULL (`eqId_spec`).
-  `eq_in_judge`: the judge and the SQL give that value wherever the two stand, by the texts or by the edge as it is beside the turned
-  stamp; `turn_is_orNil`: the turn fails for no text. `count_over_eq`: in the `where` of a count, beside any other conditions.
-  `a_create_is_counted`: on the record that a create leaves, the count over `$record.created_by` is the one over `$actor.id`, whoever asks.
-  `no_stamp_no_count`: one record tested with no stamp, or an empty edge, leaves no count: a deny row fires, an allow row is closed.
+* A stamp and ONE reference (`eqId`: `user_id eq {"ref": "$record.created_by"}`, either way round, and `ne`).
+  `eq_is_in_one`, `ne_is_not_in_one`: it is the atom above over the list of one, whose member, if it is empty, makes it NULL
+  (`eqId_spec`). `eq_in_judge`: the judge and the SQL give that value wherever the two stand, by the texts or by the edge as
+  it is beside the turned stamp; `turn_is_orNil`: the turn fails for no text. `count_over_eq`, `count_over_ne`: in the
+  `where` of a count, in an `all` with any other conditions. `a_create_is_counted`: on the record that a create leaves, the
+  count over `$record.created_by` is the one over `$actor.id`, whoever asks. `no_stamp_no_count`: one record tested with no
+  stamp, or an empty edge, leaves no count: a deny row fires, an allow row is closed.
 * What the save takes more (`only_this_is_new`, and over the save that took the lists alone `only_one_is_new`), what each
   new atom answers (`new_answers`, `one_answers`), and that a whole condition taken before, its inputs with it, is taken and
   answers as it did (`old_answers_stay`, for any save of before that takes no new atom; `took_before_answers_stay`, for the
@@ -92,8 +93,8 @@ Controls (each a weaker model that must fail):
   `one_yes_of_the_group`.
 * Of a stamp and one reference: `list_misses_a_create` (a list read from the store has no record that is being created: the
   count is 0 and the deny row quiet); `stamp_as_written_misses`; `name_as_null_refuses`; `no_stamp_as_nil_quiets`;
-  `empty_one_dropped_quiets`; `other_form_lies` (the cast asked for nothing, or `pg_input_is_valid`). Witnesses
-  `eq_witness`, `made_by_story`, `create_met`.
+  `empty_one_dropped_quiets`; `nil_edge_lies`; `other_form_lies` (the cast asked for nothing, or `pg_input_is_valid`).
+  Witnesses `eq_witness`, `made_by_story`, `create_met`, `ne_counts_the_others`.
 
 What these laws do NOT say: the parsing and save check of `{"set":…}` and `intersects` (a type error is refused at
 save); `has`/`lacks` (unchanged, Cond3); that the Go is this model (the Go tests below); who may approve (rows of the
@@ -117,13 +118,15 @@ The world the Go must make true (each a Go test):
 * A stamp against ids (each a test): the ids are cast to text (`user_id::text`, which PostgreSQL writes in lower case) and
   the stamp is read by `lower`; the judge reads it in lower case too. Beside a column of ids, which then stays as it is for
   its index, the stamp of `eq` and `ne` is turned (`turn`): NULL for none, `lower(s)::uuid` where `lower(s)` has the form
-  8-4-4-4-12, else the nil id, in ONE `CASE` that asks that form itself, and not what PostgreSQL would take. A stamp is cast
-  to `uuid` nowhere else. Only a list of stamps that was asked before, sent back as `uuid` parameters, has the nil id in the
-  place of a text that is no id: it keeps that place, and the edge beside it is a column with a foreign key, so never the
-  nil id. An id is 8-4-4-4-12 digits (`isId`), and not the other forms that PostgreSQL reads as a `uuid`; `lower` in the
-  locale of the database makes `a` to `f` of `A` to `F` and of nothing else; a stamp is read so in the new atoms alone, and
-  as it is everywhere else (`$actor.id`, `$actor.via`, a text); a list that a caller gives in the place of an input is known
-  to be of stamps, or of ids, as that input is.
+  8-4-4-4-12, else the nil id, in ONE `CASE` that asks that form itself, and not what PostgreSQL would take. A list of
+  stamps that was asked before is turned too, each text by Go, and sent back as `uuid` parameters; a stamp becomes a `uuid`
+  nowhere else. Both, the turned stamp and that list, have the nil id in the place of a text that is no id, which keeps its
+  place; so the column beside either must never hold the nil id (`Real`): it is an edge with a foreign key, or an `id`, and
+  no record may be given the nil id as its own. Without that a name would be equal to it (`nil_edge_lies`). An id is
+  8-4-4-4-12 digits (`isId`), and not the other forms that PostgreSQL reads as a `uuid`; `lower` in the locale of the
+  database makes `a` to `f` of `A` to `F` and of nothing else; a stamp is read so in the new atoms alone, and as it is
+  everywhere else (`$actor.id`, `$actor.via`, a text); a list that a caller gives in the place of an input is known to be of
+  stamps, or of ids, as that input is.
 * PostgreSQL 18: `&&` is strict and skips NULL elements; `ARRAY[…] || NULL::text[]` is the left side;
   `array_position(a, NULL)` finds a NULL element (assumed here, read off `pgOv`, `bare`, `SEl.null`).
 * A token kind is set by a verifier only, and `As`, `AsHandler`, `AsHandlerFor`, a replayed Principal and a run never
@@ -1291,7 +1294,12 @@ theorem count_where (env : Env) (senv : SEnv F R) (db : DB F R) (o r : Cond3.Rec
 def whereId (env : Env) (db : DB F R) (o : Cond3.Rec F) (cs : List (Cond F R)) (S U : Cond3.Rec F → Option Txt) (x : Cond3.Rec F) :
     Option Bool := kAnd (eqId (S x) (U x)) (evC env db o x (.all cs))
 
-/-- **count_over_eq.** A count whose `where` has the atom, in either order, beside any others. `S x` is the stamp and `U x` the edge where
+/-- The same with `ne` in its place. -/
+def whereNe (env : Env) (db : DB F R) (o : Cond3.Rec F) (cs : List (Cond F R)) (S U : Cond3.Rec F → Option Txt) (x : Cond3.Rec F) :
+    Option Bool := kAnd (knot (eqId (S x) (U x))) (evC env db o x (.all cs))
+
+/-- **count_over_eq.** A count whose `where` is an `all` with the atom at its head, in either order, and any others `cs` after it (under
+an `any` or a `not`: `count_where` with `eq_in_judge`). `S x` is the stamp and `U x` the edge where
 the record `x` is tested: one of `x`, one of the record judged, or both of `x`. -/
 theorem count_over_eq (hc : Function.Injective code) {P : Txt → Prop} {ρ : Txt → Txt} (hρ : Reads P ρ) (env : Env)
     (senv : SEnv F R) (db : DB F R) (o r : Cond3.Rec F) (hA : Agree db o env senv) (res : R) (f : F) (a b : Ex F R)
@@ -1305,23 +1313,40 @@ theorem count_over_eq (hc : Function.Injective code) {P : Txt → Prop} {ρ : Tx
   · rw [whereId, ← (h x hx).1.1.1]; rfl
   · rw [whereId, ← (h x hx).1.2.1]; rfl
 
-/-- **no_stamp_no_count.** One record tested with no stamp beside it, its own or that of the record judged, or with an empty edge, and not
-ruled out by the other conditions: the count cannot be computed, and no comparison with it is known. A deny row on it fires and an allow
-row on it is closed. Where no such record is there (nobody has a warning at all) the count is computed: 0. -/
+/-- **count_over_ne.** And with `ne`: "the warnings of anybody but the maker". It is no matter of the count over `eq`
+(`ne_counts_the_others`). -/
+theorem count_over_ne (hc : Function.Injective code) {P : Txt → Prop} {ρ : Txt → Txt} (hρ : Reads P ρ) (env : Env)
+    (senv : SEnv F R) (db : DB F R) (o r : Cond3.Rec F) (hA : Agree db o env senv) (res : R) (f : F) (a b : Ex F R)
+    (cs : List (Cond F R)) (S U : Cond3.Rec F → Option Txt)
+    (hs : ∀ x ∈ db res, (evE env db o x a).join = ((S x).map ρ).map code)
+    (hu : ∀ x ∈ db res, (evE env db o x b).join = (U x).map code) (hr : ∀ x ∈ db res, ∀ v, U x = some v → P v) :
+    BothE env senv db o r (.ag .count res f (.all (.cmp .ne a b :: cs))) (countOf ((db res).map (whereNe env db o cs S U))) ∧
+      BothE env senv db o r (.ag .count res f (.all (.cmp .ne b a :: cs))) (countOf ((db res).map (whereNe env db o cs S U))) := by
+  have h := fun x hx => eq_in_judge hc hρ env senv db o x hA a b (S x) (U x) (hs x hx) (hu x hx) (hr x hx)
+  constructor <;> refine count_where env senv db o r hA res f _ _ fun x hx => ?_
+  · rw [whereNe, ← (h x hx).2.1.1]; rfl
+  · rw [whereNe, ← (h x hx).2.2.1]; rfl
+
+/-- **no_stamp_no_count.** Of a count over `eq` and of one over `ne`. One record tested with no stamp beside it, its own or that of the
+record judged, or with an empty edge, and not ruled out by the other conditions: the count cannot be computed, and no comparison with it
+is known. A deny row on it fires and an allow row on it is closed. -/
 theorem no_stamp_no_count (env : Env) (senv : SEnv F R) (db : DB F R) (o r : Cond3.Rec F) (hA : Agree db o env senv) (e : Ex F R)
     (res : R) (cs : List (Cond F R)) (S U : Cond3.Rec F → Option Txt)
-    (he : BothE env senv db o r e (countOf ((db res).map (whereId env db o cs S U)))) {x : Cond3.Rec F} (hx : x ∈ db res)
+    (he : BothE env senv db o r e (countOf ((db res).map (whereId env db o cs S U))) ∨
+      BothE env senv db o r e (countOf ((db res).map (whereNe env db o cs S U)))) {x : Cond3.Rec F} (hx : x ∈ db res)
     (hn : S x = none ∨ U x = none) (ho : evC env db o x (.all cs) ≠ some false) :
     evE env db o r e = none ∧ ∀ (c : Cmp) (l : Ex F R), ∀ t ∈ [Cond.cmp c l e, Cond.cmp c e l],
       Both env senv db o r t none ∧ fires (sql3 db o r (compile senv t)) ∧ ¬ admits (sql3 db o r (compile senv t)) := by
   have h0 : evE env db o r e = none := by
-    rw [he.1, countOf_none_iff, List.mem_map]
-    refine ⟨x, hx, ?_⟩
-    rw [whereId, ((eqId_spec (S x) (U x)).2.1).2 hn]
-    rcases h : evC env db o x (.all cs) with _ | _ | _
-    · rfl
-    · exact absurd h ho
-    · rfl
+    have hk : kAnd none (evC env db o x (.all cs)) = none := by
+      rcases h : evC env db o x (.all cs) with _ | _ | _
+      · rfl
+      · exact absurd h ho
+      · rfl
+    have hq := ((eqId_spec (S x) (U x)).2.1).2 hn
+    rcases he with he | he <;> rw [he.1, countOf_none_iff, List.mem_map]
+    · exact ⟨x, hx, by rw [whereId, hq, hk]⟩
+    · exact ⟨x, hx, by rw [whereNe, hq]; exact hk⟩
   refine ⟨h0, fun c l t ht => ?_⟩
   have hv : evC env db o r t = none := by
     simp only [List.mem_cons, List.not_mem_nil, or_false] at ht
@@ -1331,7 +1356,7 @@ theorem no_stamp_no_count (env : Env) (senv : SEnv F R) (db : DB F R) (o r : Con
   have hq := (compile_faithful db o env senv hA t r).trans hv
   exact ⟨⟨hv, hq⟩, by simp [hq, fires], by simp [hq, admits]⟩
 
-/-- The record that a create by `a` leaves: its stamp, the field `h`, is who asks, whatever the body `b` says. -/
+/-- The record that a write by `a` leaves: the stamp that it sets, the field `h`, is who asks, whatever the body `b` says. -/
 def madeBy [DecidableEq F] (code : Txt → ℚ) (ρ : Txt → Txt) (h : F) (a : Option Txt) (b : Cond3.Rec F) : Cond3.Rec F :=
   ⟨fun f => if f = h then (a.map ρ).map code else b.v f, b.s⟩
 
@@ -1340,7 +1365,9 @@ def bound (v : Option ℚ) : Ex F R := v.elim .null .lit
 
 /-- **a_create_is_counted.** A create is judged on the record as it will be, which is not in the store. The count over
 `edge eq $record.created_by` is then the count over `edge eq $actor.id`, whoever asks: one with an id, a name that is none (both count
-nobody's), and nobody (both are NULL beside each record). `$actor.id` may be read by another function `ρ'` (`orNil`). -/
+nobody's), and nobody (both are NULL beside each record). `$actor.id` may be read by another function `ρ'` (`orNil`). With `ne` the
+same, by `count_over_ne`. `h` is any stamp that the write sets to who asks: `updated_by` too, on a create and on the record that an update
+LEAVES; of the record that an update finds, where `updated_by` is who wrote last, nothing is said here. -/
 theorem a_create_is_counted [DecidableEq F] (hc : Function.Injective code) {P : Txt → Prop} {ρ ρ' : Txt → Txt} (hρ : Reads P ρ)
     (hρ' : Reads P ρ') (env : Env) (senv : SEnv F R) (db : DB F R) (h : F) (a : Option Txt) (b r : Cond3.Rec F)
     (hA : Agree db (madeBy code ρ h a b) env senv) (res : R) (f g : F) (cs : List (Cond F R)) (U : Cond3.Rec F → Option Txt)
@@ -1438,6 +1465,15 @@ theorem eq_witness :
   unfold admits
   decide +kernel
 
+/-- Witness: over Bob, Ana, Bob and the stamp of Ana, `eq` counts one and `ne` two; over Bob alone none and one. With no stamp neither can
+be counted. -/
+theorem ne_counts_the_others :
+    let eq (s : Option Txt) (us : List Txt) := countOf (us.map fun u => eqId s (some u))
+    let ne (s : Option Txt) (us : List Txt) := countOf (us.map fun u => knot (eqId s (some u)))
+    eq (some anaCapital) [bob, ana, bob] = some (some 1) ∧ ne (some anaCapital) [bob, ana, bob] = some (some 2) ∧
+      eq (some ana) [bob] = some (some 0) ∧ ne (some ana) [bob] = some (some 1) ∧ eq none [bob] = none ∧ ne none [bob] = none := by
+  decide +kernel
+
 /-- Control (the stamp as it is written): a deny row on `eq` is quiet for Ana, whose issuer writes her id in capitals, and she has no
 warning counted. -/
 theorem stamp_as_written_misses :
@@ -1467,6 +1503,12 @@ theorem no_stamp_as_nil_quiets :
       countOf ([ana].map fun u => eqId none (some u)) = none ∧
       countOf ([ana].map fun u => read none (some u)) = some (some 0) := by
   unfold fires admits
+  decide +kernel
+
+/-- Control (an edge that holds the nil id, which `Real` forbids): beside the turned stamp a name is equal to it, and is counted. -/
+theorem nil_edge_lies :
+    eqId (some outsider) (some nilId) = some false ∧ eqBy orNil (some outsider) (some nilId) = some true ∧
+      countOf ([nilId].map fun u => eqBy orNil (some outsider) (some u)) = some (some 1) := by
   decide +kernel
 
 /-- Control (the one member is left out where it is empty, as a list of an input leaves it out): the list is then the empty one, and
