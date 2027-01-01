@@ -55,9 +55,17 @@ Laws.
   its own, `Cn`, and no statement about `Cond3`'s tables). `names_no_member`, `no_id_in_no_list`, `empty_stamp`: who is
   outside of a list, and an empty stamp. `bare_column_exact_iff`: the column compared as it is, which an index of it serves,
   is wrong for an id written with a capital and for nothing else.
-* What the save takes more (`only_this_is_new`), what each new atom answers (`new_answers`), and that a whole condition taken
-  before, its inputs with it, is taken and answers as it did (`old_answers_stay`, for any save of before that takes no new
-  atom; `took_before_answers_stay`, for the kinds that z0 took, `save_cases`; witness `whole_condition_witness`).
+* A stamp and ONE reference (`eqId`: `user_id eq {"ref": "$record.created_by"}`, either way round, and `ne`). `eq_is_in_one`,
+  `ne_is_not_in_one`: it is the atom above over the list of one, whose member, if it is empty, makes it NULL (`eqId_spec`).
+  `eq_in_judge`: the judge and the SQL give that value wherever the two stand, by the texts or by the edge as it is beside the turned
+  stamp; `turn_is_orNil`: the turn fails for no text. `count_over_eq`: in the `where` of a count, beside any other conditions.
+  `a_create_is_counted`: on the record that a create leaves, the count over `$record.created_by` is the one over `$actor.id`, whoever asks.
+  `no_stamp_no_count`: one record tested with no stamp, or an empty edge, leaves no count: a deny row fires, an allow row is closed.
+* What the save takes more (`only_this_is_new`, and over the save that took the lists alone `only_one_is_new`), what each
+  new atom answers (`new_answers`, `one_answers`), and that a whole condition taken before, its inputs with it, is taken and
+  answers as it did (`old_answers_stay`, for any save of before that takes no new atom; `took_before_answers_stay`, for the
+  kinds that z0 took, `save_cases`; `lists_answers_stay`, for those and the lists; witnesses `whole_condition_witness`,
+  `whole_condition_eq_witness`).
 Non-vacuity: `witness` (TRUE, FALSE and NULL each reached, both sides), `four_eyes_admits_other` (an approver sharing
 no id with the writers passes), `direct_row_login` (a direct login passes), `approval_rows_witness` (the four tests of
 the approval rows and a quiet case for each).
@@ -82,6 +90,10 @@ Controls (each a weaker model that must fail):
   stamp makes a count not computable, and is not there in a list); `lower_everywhere_changes`;
   `nil_id_in_the_judge_lies`. Witnesses `stamp_witness`, `stamp_judge_met`,
   `one_yes_of_the_group`.
+* Of a stamp and one reference: `list_misses_a_create` (a list read from the store has no record that is being created: the
+  count is 0 and the deny row quiet); `stamp_as_written_misses`; `name_as_null_refuses`; `no_stamp_as_nil_quiets`;
+  `empty_one_dropped_quiets`; `other_form_lies` (the cast asked for nothing, or `pg_input_is_valid`). Witnesses
+  `eq_witness`, `made_by_story`, `create_met`.
 
 What these laws do NOT say: the parsing and save check of `{"set":…}` and `intersects` (a type error is refused at
 save); `has`/`lacks` (unchanged, Cond3); that the Go is this model (the Go tests below); who may approve (rows of the
@@ -102,13 +114,16 @@ The world the Go must make true (each a Go test):
   parameter, NULL when Go's set is NULL; a set with a field emits the `CASE` guard above.
 * A chain field reads in SQL as `string_to_array(col, E'\x1e')` and in Go as `model.ViaIDs`: NULL to NULL, `''` to the
   empty set, never a NULL element.
-* A stamp against ids (each a test): the ids are cast to text (`user_id::text`, which PostgreSQL writes in lower case) and the
-  stamp is read by `lower`, never cast to `uuid`; the judge reads it in lower case too. Only a list of stamps that was asked
-  before, sent back as `uuid` parameters, has the nil id in the place of a text that is no id: it keeps that place, and the edge
-  beside it is a column with a foreign key, so never the nil id. An id is 8-4-4-4-12 digits (`isId`), and not the other forms
-  that PostgreSQL reads as a `uuid`; `lower` in the locale of the database makes `a` to `f` of `A` to `F` and of nothing else; a
-  stamp is read so in the new atoms alone, and as it is everywhere else (`$actor.id`, `$actor.via`, a text); a list that a
-  caller gives in the place of an input is known to be of stamps, or of ids, as that input is.
+* A stamp against ids (each a test): the ids are cast to text (`user_id::text`, which PostgreSQL writes in lower case) and
+  the stamp is read by `lower`; the judge reads it in lower case too. Beside a column of ids, which then stays as it is for
+  its index, the stamp of `eq` and `ne` is turned (`turn`): NULL for none, `lower(s)::uuid` where `lower(s)` has the form
+  8-4-4-4-12, else the nil id, in ONE `CASE` that asks that form itself, and not what PostgreSQL would take. A stamp is cast
+  to `uuid` nowhere else. Only a list of stamps that was asked before, sent back as `uuid` parameters, has the nil id in the
+  place of a text that is no id: it keeps that place, and the edge beside it is a column with a foreign key, so never the
+  nil id. An id is 8-4-4-4-12 digits (`isId`), and not the other forms that PostgreSQL reads as a `uuid`; `lower` in the
+  locale of the database makes `a` to `f` of `A` to `F` and of nothing else; a stamp is read so in the new atoms alone, and
+  as it is everywhere else (`$actor.id`, `$actor.via`, a text); a list that a caller gives in the place of an input is known
+  to be of stamps, or of ids, as that input is.
 * PostgreSQL 18: `&&` is strict and skips NULL elements; `ARRAY[…] || NULL::text[]` is the left side;
   `array_position(a, NULL)` finds a NULL element (assumed here, read off `pgOv`, `bare`, `SEl.null`).
 * A token kind is set by a verifier only, and `As`, `AsHandler`, `AsHandlerFor`, a replayed Principal and a run never
@@ -1162,6 +1177,316 @@ theorem ways_round_differ :
   unfold passes refuses
   decide +kernel
 
+/-! ### `eq` and `ne`: the list of one
+
+`user_id eq {"ref": "$record.created_by"}`, either way round, in a row and in the `where` of a count: "the warnings of the one who made
+this invoice". A list for it would be read from the store, where a record that is being created is not yet. -/
+
+/-- `stamp eq edge`, either way round: the stamp names the record of the edge. NULL where one of the two is empty; `ne` is its `knot`. -/
+def eqId (s u : Option Txt) : Option Bool := s.bind fun x => u.map fun v => decide (canon x = some v)
+
+/-- **eqId_spec.** NULL: no stamp, or an empty edge. Else TRUE where the stamp names the record of the edge, and a name that is no id is
+known to be nobody: `eq` is FALSE, `ne` TRUE. -/
+theorem eqId_spec (s u : Option Txt) :
+    (eqId s u = some true ↔ ∃ x v, s = some x ∧ u = some v ∧ canon x = some v) ∧ (eqId s u = none ↔ s = none ∨ u = none) ∧
+      (∀ x v, s = some x → u = some v → canon x = none → eqId s u = some false ∧ knot (eqId s u) = some true) := by
+  rcases s with _ | x <;> rcases u with _ | v <;> simp +contextual [eqId, knot]
+
+/-- **eq_is_in_one.** The atom is `in` over the list of one, either way round. A side that is empty makes a list that is not computed
+(`Option.map`), and never the empty one, in which an empty left would be FALSE (`empty_one_dropped_quiets`). -/
+theorem eq_is_in_one (s u : Option Txt) : eqId s u = stampIn s (u.map ([·])) ∧ eqId s u = refIn u (s.map ([·])) := by
+  rcases s with _ | x <;> rcases u with _ | v <;> simp [eqId, stampIn, refIn, inBy]
+
+/-- **ne_is_not_in_one.** In the judge `eq` and `ne` are `in` and `not_in` of a list written out with that one member, a NULL too, and
+`ne` is the negation of `eq`, NULL kept. -/
+theorem ne_is_not_in_one {F R : Type} (env : Env) (db : DB F R) (o r : Cond3.Rec F) (a b : Ex F R) :
+    evC env db o r (.cmp .eq a b) = evC env db o r (.isIn a [b]) ∧ evC env db o r (.cmp .ne a b) = evC env db o r (.notIn a [b]) ∧
+      evC env db o r (.cmp .ne a b) = knot (evC env db o r (.cmp .eq a b)) := by
+  simp only [evC, evEs, List.map_cons, List.map_nil, anyK, allK, List.foldr_cons, List.foldr_nil]
+  rcases (evE env db o r a).join with _ | x <;> rcases (evE env db o r b).join with _ | y
+  · exact ⟨rfl, rfl, rfl⟩
+  · exact ⟨rfl, rfl, rfl⟩
+  · exact ⟨rfl, rfl, rfl⟩
+  · rcases h : x == y <;> simp [cmpV, Cmp.test, bne, h, kOr, kAnd, knot]
+
+/-- The comparison with the stamp read by `ρ`. -/
+def eqBy (ρ : Txt → Txt) (s u : Option Txt) : Option Bool := s.bind fun x => u.map fun v => decide (ρ x = v)
+
+theorem eqBy_read {P : Txt → Prop} {ρ : Txt → Txt} (hρ : Reads P ρ) (s : Option Txt) {u : Option Txt}
+    (hu : ∀ v, u = some v → P v) : eqBy ρ s u = eqId s u := by
+  rcases s with _ | x <;> rcases u with _ | v <;> simp [eqBy, eqId]
+  exact hρ x v (hu v rfl)
+
+/-- **eq_in_judge.** `eq` and `ne`, the two sides in either order, in the judge and in the SQL that `Cond3` compiles: `eqId` and its
+negation, in all three values. `a` is where the stamp stands and `b` the edge: a column of the record tested, a field of the record
+judged (`outer`), a value of the request. Both forms of the SQL are instances: the texts, `lower(created_by) = user_id::text`
+(`reads_of_lower`, against every id), and the edge as it stands beside the turned stamp (`turn_is_orNil`, `reads_orNil`, against the ids
+of records). The judge and the SQL need not read by one function: use this once for each. -/
+theorem eq_in_judge (hc : Function.Injective code) {P : Txt → Prop} {ρ : Txt → Txt} (hρ : Reads P ρ) (env : Env)
+    (senv : SEnv F R) (db : DB F R) (o r : Cond3.Rec F) (hA : Agree db o env senv) (a b : Ex F R) (s u : Option Txt)
+    (hs : (evE env db o r a).join = (s.map ρ).map code) (hu : (evE env db o r b).join = u.map code) (hr : ∀ v, u = some v → P v) :
+    (Both env senv db o r (.cmp .eq a b) (eqId s u) ∧ Both env senv db o r (.cmp .eq b a) (eqId s u)) ∧
+      Both env senv db o r (.cmp .ne a b) (knot (eqId s u)) ∧ Both env senv db o r (.cmp .ne b a) (knot (eqId s u)) := by
+  have h1 : evC env db o r (.cmp .eq a b) = eqId s u := by
+    rw [← eqBy_read hρ s hr]
+    rcases s with _ | x <;> rcases u with _ | v <;> simp [evC, hs, hu, cmpV, Cmp.test, eqBy, hc.eq_iff, beq_eq_decide]
+  have h2 : evC env db o r (.cmp .eq b a) = eqId s u := by
+    rw [← h1]; simp only [evC]
+    rcases (evE env db o r a).join with _ | x <;> rcases (evE env db o r b).join with _ | y <;>
+      simp [cmpV, Cmp.test, Bool.beq_comm]
+  have both : ∀ {c v}, evC env db o r c = v → Both env senv db o r c v :=
+    fun h => ⟨h, (compile_faithful db o env senv hA _ r).trans h⟩
+  exact ⟨⟨both h1, both h2⟩, both ((ne_is_not_in_one env db o r a b).2.2.trans (by rw [h1])),
+    both ((ne_is_not_in_one env db o r b a).2.2.trans (by rw [h2]))⟩
+
+/-- The stamp turned into an id, so that an index of the edge serves:
+`CASE WHEN s IS NULL THEN NULL WHEN <form of lower(s)> THEN lower(s)::uuid ELSE <the nil id> END`. `cast` is PostgreSQL's cast, `none` for
+a text that it takes for no id; the outer `none` of the whole is a statement that fails. -/
+def turn (lower : Txt → Txt) (form : Txt → Bool) (cast : Txt → Option Txt) : Option Txt → Option (Option Txt)
+  | none => some none
+  | some x => if form (lower x) then (cast (lower x)).map some else some (some nilId)
+
+/-- **turn_is_orNil.** With the form 8-4-4-4-12 asked first the statement fails for no text, and the turned stamp is `orNil`, NULL where
+there is none. Asked of the cast: an id in lower case is itself. Of `lower`: what `reads_of_lower` asks. -/
+theorem turn_is_orNil {lower : Txt → Txt} {cast : Txt → Option Txt}
+    (hl : ∀ x, isId (lower x) = true ∨ isId (low x) = true → lower x = low x) (hc : ∀ x, isId x = true → cast x = some x)
+    (s : Option Txt) : turn lower isId cast s = some (s.map orNil) := by
+  rcases s with _ | x
+  · rfl
+  by_cases h : isId (low x) = true
+  · simp [turn, hl x (.inr h), h, hc _ h, orNil, canon]
+  · have h' : isId (lower x) ≠ true := fun e => h (hl x (.inl e) ▸ e)
+    simp [turn, h', orNil, canon, h]
+
+/-! #### In a count -/
+
+/-- A count, from what its `where` says of each record: it cannot be computed where one is NULL. -/
+def countOf (bs : List (Option Bool)) : Option (Option ℚ) :=
+  if bs.all Option.isSome then some (some (bs.countP (· == some true) : ℕ)) else none
+
+theorem countOf_none_iff (bs : List (Option Bool)) : countOf bs = none ↔ none ∈ bs := by
+  unfold countOf
+  split_ifs with h
+  · simp only [reduceCtorEq, false_iff]; intro hn; simpa using List.all_eq_true.1 h _ hn
+  · simp only [true_iff]; simpa using h
+
+/-- The value of an expression in the judge and in the SQL that `Cond3` compiles for it, which says whether it can be computed too. -/
+def BothE (env : Env) (senv : SEnv F R) (db : DB F R) (o r : Cond3.Rec F) (e : Ex F R) (v : Option (Option ℚ)) : Prop :=
+  evE env db o r e = v ∧ sqlE db o r (compileE divS senv e) = v.join ∧ sql3 db o r (okS divS senv e) = some v.isSome
+
+theorem count_where (env : Env) (senv : SEnv F R) (db : DB F R) (o r : Cond3.Rec F) (hA : Agree db o env senv) (res : R) (f : F)
+    (w : Cond F R) (B : Cond3.Rec F → Option Bool) (h : ∀ x ∈ db res, evC env db o x w = B x) :
+    BothE env senv db o r (.ag .count res f w) (countOf ((db res).map B)) := by
+  have h1 : evE env db o r (.ag .count res f w) = countOf ((db res).map B) := by
+    have ha : ((db res).all fun x => (evC env db o x w).isSome) = ((db res).map B).all Option.isSome := by
+      rw [List.all_map]
+      exact Bool.eq_iff_iff.2 (by simp only [List.all_eq_true]; exact forall₂_congr fun x hx => by simp [h x hx])
+    have hf : ((db res).filter fun x => evC env db o x w = some true).length = ((db res).map B).countP (· == some true) := by
+      rw [List.countP_map, ← List.countP_eq_length_filter]
+      exact List.countP_congr fun x hx => by simp [h x hx]
+    simp only [evE, ha, aggV, List.length_map, hf, countOf]
+  exact ⟨h1, (compileE_faithful db o env senv hA _ r).trans (by rw [h1]), (okS_faithful db o env senv hA _ r).trans (by rw [h1])⟩
+
+/-- The answers of a `where` with the new atom in it and any other conditions `cs` beside it. -/
+def whereId (env : Env) (db : DB F R) (o : Cond3.Rec F) (cs : List (Cond F R)) (S U : Cond3.Rec F → Option Txt) (x : Cond3.Rec F) :
+    Option Bool := kAnd (eqId (S x) (U x)) (evC env db o x (.all cs))
+
+/-- **count_over_eq.** A count whose `where` has the atom, in either order, beside any others. `S x` is the stamp and `U x` the edge where
+the record `x` is tested: one of `x`, one of the record judged, or both of `x`. -/
+theorem count_over_eq (hc : Function.Injective code) {P : Txt → Prop} {ρ : Txt → Txt} (hρ : Reads P ρ) (env : Env)
+    (senv : SEnv F R) (db : DB F R) (o r : Cond3.Rec F) (hA : Agree db o env senv) (res : R) (f : F) (a b : Ex F R)
+    (cs : List (Cond F R)) (S U : Cond3.Rec F → Option Txt)
+    (hs : ∀ x ∈ db res, (evE env db o x a).join = ((S x).map ρ).map code)
+    (hu : ∀ x ∈ db res, (evE env db o x b).join = (U x).map code) (hr : ∀ x ∈ db res, ∀ v, U x = some v → P v) :
+    BothE env senv db o r (.ag .count res f (.all (.cmp .eq a b :: cs))) (countOf ((db res).map (whereId env db o cs S U))) ∧
+      BothE env senv db o r (.ag .count res f (.all (.cmp .eq b a :: cs))) (countOf ((db res).map (whereId env db o cs S U))) := by
+  have h := fun x hx => eq_in_judge hc hρ env senv db o x hA a b (S x) (U x) (hs x hx) (hu x hx) (hr x hx)
+  constructor <;> refine count_where env senv db o r hA res f _ _ fun x hx => ?_
+  · rw [whereId, ← (h x hx).1.1.1]; rfl
+  · rw [whereId, ← (h x hx).1.2.1]; rfl
+
+/-- **no_stamp_no_count.** One record tested with no stamp beside it, its own or that of the record judged, or with an empty edge, and not
+ruled out by the other conditions: the count cannot be computed, and no comparison with it is known. A deny row on it fires and an allow
+row on it is closed. Where no such record is there (nobody has a warning at all) the count is computed: 0. -/
+theorem no_stamp_no_count (env : Env) (senv : SEnv F R) (db : DB F R) (o r : Cond3.Rec F) (hA : Agree db o env senv) (e : Ex F R)
+    (res : R) (cs : List (Cond F R)) (S U : Cond3.Rec F → Option Txt)
+    (he : BothE env senv db o r e (countOf ((db res).map (whereId env db o cs S U)))) {x : Cond3.Rec F} (hx : x ∈ db res)
+    (hn : S x = none ∨ U x = none) (ho : evC env db o x (.all cs) ≠ some false) :
+    evE env db o r e = none ∧ ∀ (c : Cmp) (l : Ex F R), ∀ t ∈ [Cond.cmp c l e, Cond.cmp c e l],
+      Both env senv db o r t none ∧ fires (sql3 db o r (compile senv t)) ∧ ¬ admits (sql3 db o r (compile senv t)) := by
+  have h0 : evE env db o r e = none := by
+    rw [he.1, countOf_none_iff, List.mem_map]
+    refine ⟨x, hx, ?_⟩
+    rw [whereId, ((eqId_spec (S x) (U x)).2.1).2 hn]
+    rcases h : evC env db o x (.all cs) with _ | _ | _
+    · rfl
+    · exact absurd h ho
+    · rfl
+  refine ⟨h0, fun c l t ht => ?_⟩
+  have hv : evC env db o r t = none := by
+    simp only [List.mem_cons, List.not_mem_nil, or_false] at ht
+    rcases ht with rfl | rfl
+    · simp only [evC, h0]; rcases (evE env db o r l).join with _ | _ <;> rfl
+    · simp only [evC, h0]; rfl
+  have hq := (compile_faithful db o env senv hA t r).trans hv
+  exact ⟨⟨hv, hq⟩, by simp [hq, fires], by simp [hq, admits]⟩
+
+/-- The record that a create by `a` leaves: its stamp, the field `h`, is who asks, whatever the body `b` says. -/
+def madeBy [DecidableEq F] (code : Txt → ℚ) (ρ : Txt → Txt) (h : F) (a : Option Txt) (b : Cond3.Rec F) : Cond3.Rec F :=
+  ⟨fun f => if f = h then (a.map ρ).map code else b.v f, b.s⟩
+
+/-- A value of the request, put into the condition as a literal or a NULL. -/
+def bound (v : Option ℚ) : Ex F R := v.elim .null .lit
+
+/-- **a_create_is_counted.** A create is judged on the record as it will be, which is not in the store. The count over
+`edge eq $record.created_by` is then the count over `edge eq $actor.id`, whoever asks: one with an id, a name that is none (both count
+nobody's), and nobody (both are NULL beside each record). `$actor.id` may be read by another function `ρ'` (`orNil`). -/
+theorem a_create_is_counted [DecidableEq F] (hc : Function.Injective code) {P : Txt → Prop} {ρ ρ' : Txt → Txt} (hρ : Reads P ρ)
+    (hρ' : Reads P ρ') (env : Env) (senv : SEnv F R) (db : DB F R) (h : F) (a : Option Txt) (b r : Cond3.Rec F)
+    (hA : Agree db (madeBy code ρ h a b) env senv) (res : R) (f g : F) (cs : List (Cond F R)) (U : Cond3.Rec F → Option Txt)
+    (hu : ∀ x ∈ db res, x.v g = (U x).map code) (hr : ∀ x ∈ db res, ∀ v, U x = some v → P v) :
+    let o := madeBy code ρ h a b
+    let n := countOf ((db res).map (whereId env db o cs (fun _ => a) U))
+    BothE env senv db o r (.ag .count res f (.all (.cmp .eq (.col g) (.outer h) :: cs))) n ∧
+      BothE env senv db o r (.ag .count res f (.all (.cmp .eq (.col g) (bound ((a.map ρ').map code)) :: cs))) n := by
+  intro o n
+  refine ⟨(count_over_eq hc hρ env senv db o r hA res f (.outer h) (.col g) cs _ U (fun x _ => ?_) hu hr).2,
+    (count_over_eq hc hρ' env senv db o r hA res f (bound ((a.map ρ').map code)) (.col g) cs _ U (fun x _ => ?_) hu hr).2⟩
+  · simp [evE, o, madeBy]
+  · rcases a with _ | a <;> simp [bound, evE]
+
+inductive WF | id | user | who
+  deriving DecidableEq
+inductive WR | warnings | invoices
+  deriving DecidableEq
+
+def invoice (i : ℚ) (who : Option ℚ) : Cond3.Rec WF := ⟨fun | .id => some i | .who => who | .user => none, fun _ => none⟩
+def warned (us : List (Option ℚ)) (invoices : List (Cond3.Rec WF)) : DB WF WR
+  | .warnings => us.map fun u => ⟨fun | .user => u | .id => some 1 | .who => none, fun _ => none⟩
+  | .invoices => invoices
+
+/-- Deny: whoever made this invoice has more than 3 warnings. -/
+def byMaker : Table WF WR :=
+  perm [.one (.ag .count .warnings .id (.all [.cmp .eq (.col .user) (.outer .who)]))]
+    [(true, .all []), (false, .cmp .lt (.lit 3) (.inp 0))]
+
+/-- The same by way of a list: `makers` are the `created_by` of the invoices whose id is that of this one. -/
+def listIns : List (Inp WF WR) :=
+  [.vals .invoices .who (.cmp .eq (.col .id) (.outer .id)), .one (.ag .count .warnings .id (.all [.inL (.col .user) 0]))]
+def byList : Table WF WR :=
+  perm listIns [(true, .all []), (false, .cmp .lt (.lit 3) (.inp 1))]
+
+def lets (T : Table WF WR) (db : DB WF WR) (r : Cond3.Rec WF) : Prop :=
+  Cond3.admits T db r ∧ (sqlRows (tableIs T allow) db [r]).length = 1
+def shuts (T : Table WF WR) (db : DB WF WR) (r : Cond3.Rec WF) : Prop :=
+  ¬ Cond3.admits T db r ∧ (sqlRows (tableIs T allow) db [r]).length = 0
+
+/-- **made_by_story** (witness). 1 has four warnings and 2 three; 0 is the read of a name that is no id. A get and a list say the same: 1
+is refused, 2 and the name pass. An invoice that nobody made is refused where there is a warning, and passes where there is none. One
+warning of nobody refuses 2 as well. -/
+theorem made_by_story :
+    let us := [some 1, some 1, some 2, some 1, some 2, some 1, some 2]
+    shuts byMaker (warned us []) (invoice 7 (some 1)) ∧ lets byMaker (warned us []) (invoice 7 (some 2)) ∧
+      lets byMaker (warned us []) (invoice 7 (some 0)) ∧ shuts byMaker (warned us []) (invoice 7 none) ∧
+      lets byMaker (warned [] []) (invoice 7 none) ∧ shuts byMaker (warned (none :: us) []) (invoice 7 (some 2)) := by
+  unfold lets shuts
+  decide +kernel
+
+/-- **list_misses_a_create** (control). The list is read from the store. Once the invoice is there the two rows answer alike; while it is
+being created the list is empty, the count is 0, and the row that refuses is quiet: 1, with four warnings, makes an invoice. -/
+theorem list_misses_a_create :
+    let us := [some 1, some 1, some 1, some 1]
+    let inv := invoice 7 (some 1)
+    shuts byMaker (warned us [inv]) inv ∧ shuts byList (warned us [inv]) inv ∧ shuts byMaker (warned us []) inv ∧
+      lets byList (warned us []) inv ∧ (envOf listIns (warned us []) inv).get 1 = some (some 0) := by
+  unfold lets shuts
+  decide +kernel
+
+/-- The hypotheses of `a_create_is_counted` (and so of `count_over_eq`) are met, with two reads that are not one function: Ana, whose
+issuer writes her id in capitals, has two warnings and Bob one, and the invoice that she is making counts 2, as `$actor.id` does. -/
+theorem create_met : ∃ code : Txt → ℚ, Function.Injective code ∧
+    let db : DB WF WR := warned [some (code ana), some (code bob), some (code ana)] []
+    let o := madeBy code low .who (some anaCapital) (invoice 7 none)
+    let count := fun e : Ex WF WR => Ex.ag .count .warnings .id (.all [.cmp .eq (.col .user) e])
+    BothE [] [] db o o (count (.outer .who)) (some (some 2)) ∧
+      BothE [] [] db o o (count (bound (((some anaCapital).map orNil).map code))) (some (some 2)) := by
+  obtain ⟨code, hc⟩ := code_exists
+  refine ⟨code, hc, ?_⟩
+  intro db o count
+  have hab : code bob ≠ code ana := fun e => absurd (hc e) (by decide +kernel)
+  let U : Cond3.Rec WF → Option Txt := fun x => (x.v .user).map fun q => if q = code ana then ana else bob
+  have hn : countOf ((db .warnings).map (whereId [] db o [] (fun _ => some anaCapital) U)) = some (some 2) := by
+    have h1 : eqId (some anaCapital) (some ana) = some true := by decide +kernel
+    have h2 : eqId (some anaCapital) (some bob) = some false := by decide +kernel
+    simp [db, warned, whereId, U, hab, h1, h2, evC, evL, allK, kAnd, countOf]
+  have key := a_create_is_counted hc (reads_low.mono (Q := Real) fun _ h => h.1) reads_orNil [] [] db .who (some anaCapital)
+    (invoice 7 none) o (agree_nil _ _) .warnings .id .user [] U (by simp [db, warned, U, hab])
+    (by simp [db, warned, U, hab, stamp_witness.1, stamp_witness.2.1])
+  simp only at key
+  rw [show madeBy code low WF.who (some anaCapital) (invoice 7 none) = o from rfl, hn] at key
+  exact key
+
+/-! #### Witness and controls of the atom -/
+
+/-- Each value is reached, in every form, and a name is `ne` everybody. -/
+theorem eq_witness :
+    eqId (some anaCapital) (some ana) = some true ∧ eqId (some bob) (some ana) = some false ∧
+      eqId (some outsider) (some ana) = some false ∧ eqId none (some ana) = none ∧ eqId (some ana) none = none ∧
+      admits (knot (eqId (some outsider) (some ana))) ∧
+      ∀ s ∈ [some anaCapital, some bob, some outsider, none], eqBy low s (some ana) = eqId s (some ana) ∧
+        eqBy orNil s (some ana) = eqId s (some ana) := by
+  unfold admits
+  decide +kernel
+
+/-- Control (the stamp as it is written): a deny row on `eq` is quiet for Ana, whose issuer writes her id in capitals, and she has no
+warning counted. -/
+theorem stamp_as_written_misses :
+    fires (eqId (some anaCapital) (some ana)) ∧ ¬ fires (eqBy id (some anaCapital) (some ana)) ∧
+      countOf ([ana].map fun u => eqId (some anaCapital) (some u)) = some (some 1) ∧
+      countOf ([ana].map fun u => eqBy id (some anaCapital) (some u)) = some (some 0) := by
+  unfold fires
+  decide +kernel
+
+/-- Control (a name that is no id is read as NULL, in place of the nil id): `ne` is then unknown and not TRUE, a deny row on `eq` fires
+for whoever has a name, and no count beside one can be computed, where it is 0. -/
+theorem name_as_null_refuses :
+    let read (s : Option Txt) := eqBy id (s.bind canon)
+    eqId (some outsider) (some ana) = some false ∧ read (some outsider) (some ana) = none ∧
+      (¬ fires (eqId (some outsider) (some ana)) ∧ fires (read (some outsider) (some ana))) ∧
+      (admits (knot (eqId (some outsider) (some ana))) ∧ ¬ admits (knot (read (some outsider) (some ana)))) ∧
+      countOf ([ana].map fun u => eqId (some outsider) (some u)) = some (some 0) ∧
+      countOf ([ana].map fun u => read (some outsider) (some u)) = none := by
+  unfold fires admits
+  decide +kernel
+
+/-- Control (no stamp is read as the nil id too, `coalesce`): FALSE where it is unknown. The deny row is quiet, and the count is 0. -/
+theorem no_stamp_as_nil_quiets :
+    let read (s : Option Txt) := eqBy id (some (s.elim nilId orNil))
+    (fires (eqId none (some ana)) ∧ ¬ fires (read none (some ana))) ∧
+      (¬ admits (knot (eqId none (some ana))) ∧ admits (knot (read none (some ana)))) ∧
+      countOf ([ana].map fun u => eqId none (some u)) = none ∧
+      countOf ([ana].map fun u => read none (some u)) = some (some 0) := by
+  unfold fires admits
+  decide +kernel
+
+/-- Control (the one member is left out where it is empty, as a list of an input leaves it out): the list is then the empty one, and
+`in` is FALSE, for an empty edge as for any other. -/
+theorem empty_one_dropped_quiets (u : Option Txt) :
+    fires (eqId none u) ∧ refIn u (some ((none : Option Txt).toList)) = some false ∧
+      ¬ fires (refIn u (some ((none : Option Txt).toList))) := by
+  rcases u with _ | u <;> simp [eqId, refIn, inBy, fires]
+
+def braced : Txt := '{' :: ana ++ ['}']
+
+/-- Control (another question before the cast). Asked nothing, a name fails the statement. Asked whether PostgreSQL would take the text
+(`pg_input_is_valid(s, 'uuid')`), an id in braces is cast to Ana's: TRUE, where the judge reads no id in it. -/
+theorem other_form_lies (lower : Txt → Txt) (cast : Txt → Option Txt) (h1 : lower outsider = outsider) (h2 : lower braced = braced)
+    (hn : cast outsider = none) (hb : cast braced = some ana) :
+    turn lower (fun _ => true) cast (some outsider) = none ∧
+      (turn lower (fun x => (cast x).isSome) cast (some braced)).map (fun t => eqBy id t (some ana)) = some (some true) ∧
+      eqId (some braced) (some ana) = some false := by
+  refine ⟨by simp [turn, h1, hn], by simp [turn, h2, hb, eqBy], by decide +kernel⟩
+
 /-! ### What the save takes, and what a condition of before answers -/
 
 /-- The kinds of values. `none_`: a side with no kind (a NULL, an empty list written out), which goes with every kind. -/
@@ -1176,10 +1501,13 @@ def Side.kd : Side → Kd
   | .stamp | .actorId => .text
   | .of k => k
 
-/-- `left in right`, `left not_in right` (`isIn`), or another comparison; `list`: the right side is one list, the value of an
-input. -/
+/-- `in` and `not_in`; `eq` and `ne` (`same`); an order, or any other. -/
+inductive Op | isIn | same | other
+  deriving DecidableEq
+
+/-- `left op right`; `list`: the right side is one list, the value of an input. -/
 structure Atm where
-  isIn : Bool
+  op : Op
   list : Bool
   left : Side
   right : Side
@@ -1197,32 +1525,58 @@ def Kd.fits (a b : Kd) : Bool := decide (a = .none_) || decide (b = .none_) || d
 def Atm.tookBefore (a : Atm) : Bool :=
   a.left.kd.fits a.right.kd || decide (a.left.kd = .ref) && decide (a.right = .actorId) && !a.list
 
-/-- What it takes more: `in` and `not_in` of a list input alone, a stamp and references, either way round. -/
+/-- `in` and `not_in` of a list input, and `eq` and `ne` of one value. -/
+def Atm.inList (a : Atm) : Bool := decide (a.op = .isIn) && a.list
+def Atm.ofOne (a : Atm) : Bool := decide (a.op = .same) && !a.list
+
+/-- What it takes more: these two alone, a stamp and references, either way round. -/
 def Atm.byId (a : Atm) : Bool :=
-  a.isIn && a.list &&
+  (a.inList || a.ofOne) &&
     (decide (a.left = .stamp) && decide (a.right.kd = .ref) || decide (a.left.kd = .ref) && decide (a.right = .stamp))
 
 /-- The save now, over any save `old` of before. -/
 def Atm.takes (old : Atm → Bool) (a : Atm) : Bool := old a || a.byId
 
+/-- The save that took the lists by id, and not yet `eq` and `ne`. -/
+def Atm.tookLists (a : Atm) : Bool := a.tookBefore || a.inList && a.byId
+
 theorem new_was_refused {a : Atm} (h : a.byId = true) : a.tookBefore = false := by
-  obtain ⟨isIn, list, l, r⟩ := a
+  obtain ⟨op, list, l, r⟩ := a
   simp only [Atm.byId, Bool.and_eq_true, Bool.or_eq_true, decide_eq_true_eq] at h
   have hs : Side.stamp.kd = .text := rfl
-  obtain ⟨⟨-, rfl⟩, ⟨rfl, hr⟩ | ⟨hl, rfl⟩⟩ := h
+  obtain ⟨-, ⟨rfl, hr⟩ | ⟨hl, rfl⟩⟩ := h
   · simp [Atm.tookBefore, hs, Kd.fits, Kd.numeric, hr]
   · simp [Atm.tookBefore, hs, Kd.fits, Kd.numeric, hl]
 
-/-- What is new, all of it: no other text beside a reference, no comparison of two fields, no list written out. -/
+/-- What is new, all of it: no other text beside a reference, no order, no list written out. -/
 theorem only_this_is_new {old : Atm → Bool} {a : Atm} (h : a.takes old = true) (hn : old a = false) :
-    a.isIn = true ∧ a.list = true ∧ (a.left = .stamp ∧ a.right.kd = .ref ∨ a.left.kd = .ref ∧ a.right = .stamp) := by
-  simpa [Atm.takes, hn, Atm.byId, and_assoc] using h
+    (a.op = .isIn ∧ a.list = true ∨ a.op = .same ∧ a.list = false) ∧
+      (a.left = .stamp ∧ a.right.kd = .ref ∨ a.left.kd = .ref ∧ a.right = .stamp) := by
+  simpa [Atm.takes, hn, Atm.byId, Atm.inList, Atm.ofOne] using h
 
-/-- The judge of one atom. A new one is `in` over the values `x` and `l`, its stamps, and they alone, read by `ρ`; any other has the
-answer `was` that it had before, by whatever rule that is. (`not_in` is the `not` of a condition.) -/
-def Atm.judge (ρ : Txt → Txt) (a : Atm) (was : Option Bool) (x : Option Txt) (l : Option (List Txt)) : Option Bool :=
+/-- **only_one_is_new.** Over the save that took the lists: `eq` and `ne` of one value, a stamp and a reference, either way round. -/
+theorem only_one_is_new {a : Atm} (h : a.takes Atm.tookBefore = true) (hn : a.tookLists = false) :
+    a.op = .same ∧ a.list = false ∧ (a.left = .stamp ∧ a.right.kd = .ref ∨ a.left.kd = .ref ∧ a.right = .stamp) := by
+  simp only [Atm.tookLists, Bool.or_eq_false_iff] at hn
+  have hb : a.byId = true := by simpa [Atm.takes, hn.1] using h
+  have hi : a.inList = false := by simpa [hb] using hn.2
+  obtain ⟨h1, h2⟩ := only_this_is_new h hn.1
+  refine ⟨?_, ?_, h2⟩ <;> rcases h1 with ⟨e, l⟩ | ⟨e, l⟩
+  · simp [Atm.inList, e, l] at hi
+  · exact e
+  · simp [Atm.inList, e, l] at hi
+  · exact l
+
+/-- The judge of one atom. One of `new` is `in` over the values `x` and `l`, its stamps, and they alone, read by `ρ`; any other has the
+answer `was` that it had before, by whatever rule that is. The `l` of an `eq` is the list of its one value (`one_answers`).
+(`not_in` and `ne` are the `not` of a condition.) -/
+def Atm.judgeBy (new : Atm → Bool) (ρ : Txt → Txt) (a : Atm) (was : Option Bool) (x : Option Txt) (l : Option (List Txt)) :
+    Option Bool :=
   let rd := fun s : Side => if s = .stamp then ρ else id
-  if a.byId then inBy (fun x u => decide (x = u)) (x.map (rd a.left)) (l.map (·.map (rd a.right))) else was
+  if new a then inBy (fun x u => decide (x = u)) (x.map (rd a.left)) (l.map (·.map (rd a.right))) else was
+
+abbrev Atm.judge (ρ : Txt → Txt) (a : Atm) (was : Option Bool) (x : Option Txt) (l : Option (List Txt)) : Option Bool :=
+  a.judgeBy Atm.byId ρ was x l
 
 /-- **new_answers.** A new atom answers `stampIn` or `refIn`. -/
 theorem new_answers {a : Atm} (h : a.byId = true) {P : Txt → Prop} {ρ : Txt → Txt} (hρ : Reads P ρ) (was : Option Bool)
@@ -1237,13 +1591,22 @@ theorem new_answers {a : Atm} (h : a.byId = true) {P : Txt → Prop} {ρ : Txt �
       · rw [e] at h1; cases h1
       · rw [hs] at h1; cases h1
     rw [← stampIn_read hρ x hr]
-    rcases x with _ | x <;> rcases l with _ | l <;> simp [Atm.judge, h, hs, hrs, inBy]
+    rcases x with _ | x <;> rcases l with _ | l <;> simp [Atm.judge, Atm.judgeBy, h, hs, hrs, inBy]
   · have hls : a.left ≠ .stamp := by
       intro e; rcases hk.2 with ⟨-, h1⟩ | ⟨h1, -⟩
       · rw [hs] at h1; cases h1
       · rw [e] at h1; cases h1
     rw [← refIn_read hρ hv l]
-    rcases x with _ | x <;> rcases l with _ | l <;> simp [Atm.judge, h, hs, hls, inBy]
+    rcases x with _ | x <;> rcases l with _ | l <;> simp [Atm.judge, Atm.judgeBy, h, hs, hls, inBy]
+
+/-- And a new `eq` answers `eqId`. -/
+theorem one_answers {a : Atm} (h : a.byId = true) {P : Txt → Prop} {ρ : Txt → Txt} (hρ : Reads P ρ) (was : Option Bool)
+    (x y : Option Txt) :
+    (a.left = .stamp → (∀ v, y = some v → P v) → a.judge ρ was x (y.map ([·])) = eqId x y) ∧
+      (a.right = .stamp → (∀ v, x = some v → P v) → a.judge ρ was x (y.map ([·])) = eqId y x) := by
+  refine ⟨fun hs hv => ?_, fun hs hv => ?_⟩
+  · rw [(new_answers h hρ was x _).1 hs (by rcases y with _ | v <;> simp_all), (eq_is_in_one x y).1]
+  · rw [(new_answers h hρ was x _).2 hs hv, (eq_is_in_one y x).2]
 
 /-- A whole condition, judged in a world `E` (the request, the record, the data, and in a `where` the record it tests). `all` and
 `any` are folds of `and` and `or`. `input rows w body`: `body` reads an input over records; `rows` gives a world for each record
@@ -1303,10 +1666,22 @@ theorem old_answers_stay {old : Atm → Bool} (ho : ∀ a : Atm, a.byId = true �
   refine ⟨each_mono (fun a _ _ ha => by simp [Atm.takes, ha]) c h, eval_congr (fun a x l ha e was => ?_) c h⟩
   have : a.byId = false := by
     rw [← Bool.not_eq_true]; intro hb; rw [ho a hb] at ha; cases ha
-  simp [Atm.judge, this]
+  simp [Atm.judge, Atm.judgeBy, this]
 
 theorem took_before_answers_stay (ρ : Txt → Txt) {c : Cn E} (h : c.Took Atm.tookBefore) :
     c.Took (Atm.takes Atm.tookBefore) ∧ c.now ρ = c.before := old_answers_stay (fun _ => new_was_refused) ρ h
+
+/-- **lists_answers_stay.** And over the save that took the lists: a whole condition that it took is taken now, and answers as it did, its
+lists by id among the rest. -/
+theorem lists_answers_stay (ρ : Txt → Txt) {c : Cn E} (h : c.Took Atm.tookLists) :
+    c.Took (Atm.takes Atm.tookBefore) ∧ c.now ρ = c.eval (Atm.judgeBy (fun a => a.inList && a.byId) ρ) := by
+  have key : ∀ a : Atm, a.tookLists = true → a.takes Atm.tookBefore = true ∧ a.byId = (a.inList && a.byId) := by
+    intro a ha
+    rcases hb : a.byId with _ | _
+    · simpa [Atm.tookLists, Atm.takes, hb] using ha
+    · simpa [Atm.tookLists, Atm.takes, new_was_refused hb, hb] using ha
+  exact ⟨each_mono (fun a _ _ ha => (key a ha).1) c h,
+    eval_congr (fun a x l ha e was => by simp only [Atm.judge, Atm.judgeBy, ← (key a ha).2]) c h⟩
 
 /-- What is compared by id is an id of `P`, in every world. -/
 def Cn.Ids (P : Txt → Prop) (c : Cn E) : Prop :=
@@ -1325,20 +1700,26 @@ theorem readings_agree {P : Txt → Prop} {ρ ρ' : Txt → Txt} (hρ : Reads P 
     rcases hk.2 with ⟨hs, -⟩ | ⟨-, hs⟩
     · rw [(new_answers hb hρ was _ _).1 hs (h1 hs e), (new_answers hb hρ' was _ _).1 hs (h1 hs e)]
     · rw [(new_answers hb hρ was _ _).2 hs (h2 hs e), (new_answers hb hρ' was _ _).2 hs (h2 hs e)]
-  · simp [Atm.judge, hb]
+  · simp [Atm.judge, Atm.judgeBy, hb]
 
 /-- What the two saves say, by cases: `$actor.id` beside an edge, alone and in a list written out, an int with a decimal and a stamp
-in `$actor.via` were taken, and a stamp with a list whose kind nothing says; a stamp with an edge, a stamp in a list of edges written out, and `$actor.id` or
-another text with a list input of edges, or the other way round, were not and are not; the two new forms are taken. -/
+in `$actor.via` were taken, and a stamp with a list whose kind nothing says; a stamp in a list of edges written out, and `$actor.id` or
+another text with a list input of edges, or the other way round, were not and are not; the four new forms are taken, and no order, and
+no `eq` of another text. -/
 theorem save_cases :
     let took (a : Atm) := (a.tookBefore, a.takes Atm.tookBefore)
-    took ⟨false, false, .of .ref, .actorId⟩ = (true, true) ∧ took ⟨true, false, .of .ref, .actorId⟩ = (true, true) ∧
-      took ⟨false, false, .of .int, .of .decimal⟩ = (true, true) ∧ took ⟨true, true, .stamp, .of .text⟩ = (true, true) ∧
-      took ⟨true, true, .stamp, .of .none_⟩ = (true, true) ∧
-      took ⟨false, false, .stamp, .of .ref⟩ = (false, false) ∧ took ⟨true, false, .stamp, .of .ref⟩ = (false, false) ∧
-      took ⟨true, true, .actorId, .of .ref⟩ = (false, false) ∧ took ⟨true, true, .of .text, .of .ref⟩ = (false, false) ∧
-      took ⟨true, true, .of .ref, .actorId⟩ = (false, false) ∧ took ⟨true, true, .of .ref, .of .text⟩ = (false, false) ∧
-      took ⟨true, true, .stamp, .of .ref⟩ = (false, true) ∧ took ⟨true, true, .of .ref, .stamp⟩ = (false, true) := by
+    took ⟨.same, false, .of .ref, .actorId⟩ = (true, true) ∧ took ⟨.isIn, false, .of .ref, .actorId⟩ = (true, true) ∧
+      took ⟨.same, false, .of .int, .of .decimal⟩ = (true, true) ∧ took ⟨.isIn, true, .stamp, .of .text⟩ = (true, true) ∧
+      took ⟨.isIn, true, .stamp, .of .none_⟩ = (true, true) ∧
+      took ⟨.isIn, false, .stamp, .of .ref⟩ = (false, false) ∧
+      took ⟨.isIn, true, .actorId, .of .ref⟩ = (false, false) ∧ took ⟨.isIn, true, .of .text, .of .ref⟩ = (false, false) ∧
+      took ⟨.isIn, true, .of .ref, .actorId⟩ = (false, false) ∧ took ⟨.isIn, true, .of .ref, .of .text⟩ = (false, false) ∧
+      took ⟨.isIn, true, .stamp, .of .ref⟩ = (false, true) ∧ took ⟨.isIn, true, .of .ref, .stamp⟩ = (false, true) ∧
+      took ⟨.same, false, .stamp, .of .ref⟩ = (false, true) ∧ took ⟨.same, false, .of .ref, .stamp⟩ = (false, true) ∧
+      took ⟨.other, false, .stamp, .of .ref⟩ = (false, false) ∧ took ⟨.other, false, .of .ref, .stamp⟩ = (false, false) ∧
+      took ⟨.same, false, .of .text, .of .ref⟩ = (false, false) ∧ took ⟨.same, false, .of .ref, .of .text⟩ = (false, false) ∧
+      took ⟨.same, false, .actorId, .of .ref⟩ = (false, false) ∧ took ⟨.same, false, .stamp, .of .text⟩ = (true, true) ∧
+      took ⟨.same, false, .stamp, .actorId⟩ = (true, true) := by
   decide
 
 /-- "No record has a stamp in the list": a count of records with its `where` `a`, and the test that it is none, unknown where the
@@ -1346,14 +1727,14 @@ theorem save_cases :
 def noneOf (a : Atm) (people : List Txt) : Cn (List (Option Txt)) :=
   .input (fun e => e.map fun s => [s])
     (.atm a (fun e => inBy (fun x u => decide (x = u)) e.head?.join (some people)) (fun e => e.head?.join) fun _ => some people)
-    fun v => .atm ⟨false, false, .of .decimal, .of .decimal⟩
+    fun v => .atm ⟨.same, false, .of .decimal, .of .decimal⟩
       (fun e => if (v e).all Option.isSome then some (!(v e).any (· == some true)) else none) (fun _ => none) fun _ => none
 
 /-- Witness: the laws of a whole condition hold of a count, and not for want of a new atom. A count over a new atom finds Ana in
 capitals, by either read, and one over a list of texts, taken before, does not, as before. -/
 theorem whole_condition_witness :
-    let new := noneOf ⟨true, true, .stamp, .of .ref⟩ [ana]
-    let old := noneOf ⟨true, true, .stamp, .of .text⟩ [ana]
+    let new := noneOf ⟨.isIn, true, .stamp, .of .ref⟩ [ana]
+    let old := noneOf ⟨.isIn, true, .stamp, .of .text⟩ [ana]
     new.Took (Atm.takes Atm.tookBefore) ∧ ¬ new.Took Atm.tookBefore ∧ new.Ids Real ∧ old.Took Atm.tookBefore ∧
       new.now low [some outsider, some anaCapital] = some false ∧ new.now orNil [some outsider, some anaCapital] = some false ∧
       new.now low [some outsider] = some true ∧ new.now low [none, some ana] = none ∧
@@ -1367,10 +1748,23 @@ theorem whole_condition_witness :
   · cases h
   · exact absurd h (by decide)
 
+/-- The same of a count over `eq`: taken now and not by the save that took the lists, it answers as the count over the list of one, by
+either read; and the count over the list answers as it did. -/
+theorem whole_condition_eq_witness :
+    let one := noneOf ⟨.same, false, .stamp, .of .ref⟩ [ana]
+    let list := noneOf ⟨.isIn, true, .stamp, .of .ref⟩ [ana]
+    one.Took (Atm.takes Atm.tookBefore) ∧ ¬ one.Took Atm.tookLists ∧ list.Took Atm.tookLists ∧ ¬ list.Took Atm.tookBefore ∧
+      (∀ e ∈ [[some outsider, some anaCapital], [some outsider], [none, some ana], [none, some outsider]],
+        one.now low e = list.now low e ∧ one.now orNil e = list.now low e) ∧
+      one.now low [some outsider, some anaCapital] = some false ∧ one.now low [some outsider] = some true ∧
+      one.now low [none, some ana] = none :=
+  ⟨⟨rfl, fun _ => rfl⟩, fun h => Bool.false_ne_true h.1, ⟨rfl, fun _ => rfl⟩, fun h => Bool.false_ne_true h.1,
+    by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel⟩
+
 /-- Control (a stamp read in lower case wherever it stands): `created_by in {"ref": "$actor.via"}`, taken before, with an
 agent whose name has a capital: TRUE before, and FALSE with the stamp read so, and the deny row on it is quiet. -/
 theorem lower_everywhere_changes :
-    let a : Atm := ⟨true, true, .stamp, .of .text⟩
+    let a : Atm := ⟨.isIn, true, .stamp, .of .text⟩
     let x := "Agent".toList
     let was := inBy (fun x u => decide (x = u)) (some x) (some [x])
     a.tookBefore = true ∧ was = some true ∧ a.judge low was (some x) (some [x]) = was ∧
