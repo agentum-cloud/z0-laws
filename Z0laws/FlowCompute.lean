@@ -19,10 +19,16 @@ cells and compare the reported textual name. Interning must preserve the
 same order across parses, independent of encounter order. Check that division
 by zero and a skipped source stop a following send.
 Check distinct items, no send or settlement and an unchanged undo plan.
+Test a body cell reading a step before the each, both done and skipped.
+Check that the next item cannot read the previous item's cells.
 
 As in FlowSteps the values are nullable rationals. Save checks, wire types,
 persistence, and atomicity of the row write are outside the model. The each
 body runs on an already stored snapshot with item fields bound as inputs.
+Each item starts with no steps marked done, so reads of steps before the
+each are outside the model. So are operator retries (a new try and instant
+can change the value of `now`) and the 64 KiB limit, which can fail the
+whole step without naming a cell.
 -/
 
 namespace Z0laws.FlowCompute
@@ -130,16 +136,17 @@ private theorem lookup_mem {α : Type} {l : List (ℕ × α)} {o : ℕ} {v : α}
     · have ne : o ≠ x.1 := fun he => hn.1 (he ▸ List.mem_map_of_mem h)
       simp [List.lookup, beq_eq_false_iff_ne.mpr ne, ih hn.2 h]
 
+private theorem sorted_ordered (l : Cells) : (ordered l).Pairwise (fun x y => x.1 ≤ y.1) := by
+  let rel := fun a b : ℕ × Val => a.1 ≤ b.1
+  let : Std.Total rel := ⟨fun _ _ => le_total _ _⟩
+  let : IsTrans _ rel := ⟨fun _ _ _ => le_trans⟩
+  exact List.pairwise_insertionSort rel l
+
 /-- "The order of the cells changes nothing", including the failed name. -/
 theorem order_independent (cs' : Cells) (hn : (cs.map Prod.fst).Nodup) (hp : cs.Perm cs') :
     record s i (.compute w cs e) = record s i (.compute w cs' e) := by
-  have sorted (l : Cells) : (ordered l).Pairwise (fun x y => x.1 ≤ y.1) := by
-    let rel := fun a b : ℕ × Val => a.1 ≤ b.1
-    let : Std.Total rel := ⟨fun _ _ => le_total _ _⟩
-    let : IsTrans _ rel := ⟨fun _ _ _ => le_trans⟩
-    exact List.pairwise_insertionSort rel l
   have h : ordered cs = ordered cs' := by
-    refine List.Perm.eq_of_pairwise ?_ (sorted cs) (sorted cs')
+    refine List.Perm.eq_of_pairwise ?_ (sorted_ordered cs) (sorted_ordered cs')
       ((perm_ordered cs).trans (hp.trans (perm_ordered cs').symm))
     rintro ⟨a, v⟩ ⟨b, u⟩ ha hb hab hba
     have eq : a = b := le_antisymm hab hba
@@ -225,6 +232,35 @@ theorem all_or_nothing (hi : s.ran i = false) (hw : enabled s i w = true) :
         refine .cons ⟨rfl, ?_⟩ (ih (fun x hx => good x (List.mem_cons_of_mem _ hx)))
         obtain ⟨q,hq⟩ := Option.ne_none_iff_exists'.mp (good c (by simp))
         simp [f, hq]
+
+/-- The reported name is the least among all cells whose evaluation failed. -/
+theorem least_failure (n : ℕ) (h : evaluate s i w cs = .failed n) :
+    ∀ c ∈ cs, evV s.data i s.ran c.2 = none → n ≤ c.1 := by
+  intro c hc hf
+  unfold evaluate at h
+  split at h
+  · simp only at h
+    split at h
+    · rename_i bad hb
+      cases h
+      have hp := sorted_ordered cs
+      have hm := (perm_ordered cs).mem_iff.mpr hc
+      generalize ordered cs = l at hb hp hm
+      induction l with
+      | nil => cases hm
+      | cons x l ih =>
+        simp only [List.map_cons, List.find?_cons] at hb
+        split at hb
+        · cases hb
+          rcases List.mem_cons.1 hm with rfl | h'
+          · exact le_rfl
+          · exact (List.pairwise_cons.1 hp).1 c h'
+        · rename_i hx
+          rcases List.mem_cons.1 hm with rfl | h'
+          · simp [hf] at hx
+          · exact ih hb (List.pairwise_cons.1 hp).2 h'
+    · cases h
+  · cases h
 
 /-- "A cell that is NULL is kept as NULL and is no failure."
 On an enabled step, either some cell fails and is named, or looking up any
@@ -457,7 +493,10 @@ def undo (d : FlowTry.CDef) (rows : List Row) :=
   FlowTry.plan FlowTry.cz d (FlowTry.recOf FlowTry.cz (rows.map fun r => (r.index, asTry r)))
 
 /-- "It has no answer to settle and nothing to undo: the plan of an undoing is the same with and without it."
-Compare histories with the other rows and their node ids fixed. -/
+Compare histories with the other rows and their node ids fixed. Here `record`
+sets `sent` to false for compute. The remaining conclusions hold for every
+unsent row. The engine must store `sends = 0` for compute and build the undo
+plan from sent rows only. -/
 theorem no_effect (P : FlowTry.Pm) (world : FlowTry.TW) (d : FlowTry.CDef) (before rest : List Row) :
     let r := record s i (.compute w cs e)
     r.sent = false ∧ FlowSettle.settleOK FlowSettle.sz P world (asTry r) = false ∧
