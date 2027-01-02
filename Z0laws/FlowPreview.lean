@@ -15,17 +15,26 @@ the local computation from persistent state. `preview_is_the_run` compares the k
 prefix to the rows of `FlowCompute.drive`, up to and including the first send.
 
 The request fixes a visible, saved version, a caller and an instant. The record is
-already selected by id. Rights, masks and data must come from one snapshot. A sample
-supplies only its own fields. The trigger is assumed. There is no event history,
-schema validation, operation lookup, serialization, size limit or authorization to
-write here. Names and positions are numbers. Values are nullable rationals. A saved
-term must list its references faithfully. Negation uses the negative predicates of
-Cond3. Lists and tables are boundaries, including nonlocal terms inside a step.
+already selected by id. Rights, masks and data must come from one snapshot. Hidden
+versions, hidden definitions and deleted records are outside the model. A sample
+supplies only its own fields, even if its id names a stored record.
+
+The model assumes the trigger matched. It omits `old`, trigger matching and faults
+at the trigger. `Answer` omits a wait's record id, condition and deadline, and the
+details and parameters of `each` and list calls. A `delay` has no distinct status
+and would appear as `wouldCall`. There is no event history, schema validation,
+operation lookup, serialization, size limit or authorization to write here.
+
+Names and positions are numbers. Values are nullable rationals. A saved term must
+list its references faithfully. Negation uses the negative predicates of Cond3.
+Lists and tables are boundaries, including nonlocal terms inside a step. A reference
+to a skipped step blocks the trial with `missingOutput` even when the run can decide
+the guard from another operand and continue.
 
 Implementation checks should vary rights and data together, compare entire replies
 including fault positions, and count writes, sends, hooks and queued work independently.
-Use the same instants for a comparison with a run. No transport or database isolation
-property follows from evaluation in Lean.
+Match the trial instant at steps that reference `now` when comparing with a run.
+No transport or database isolation property follows from evaluation in Lean.
 -/
 
 namespace Z0laws.FlowPreview
@@ -271,13 +280,21 @@ def preview (v : Version) (src : Source) (who : ℕ) (time : ℚ) (db : Store) :
 
 /-! ## Agreement with the running account -/
 
-/-- Additional fields are allowed. Both projections are of the same request and snapshot. -/
+/-- References declared in the guard, values and end condition, including those
+in steps that the trial may skip or never reach. -/
+def refsOf (n : Node) : List Ref :=
+  ((lower n).when?.toList.flatMap Cnd.refs) ++ ((lower n).vals.flatMap Val.refs) ++
+    ((lower n).end?.toList.flatMap Cnd.refs)
+
+/-- The account sees every field shown to the caller, possibly more. -/
 def Covers (r t : Input) : Prop := ∀ f q, r f = some q → t f = some q
 
 /-- All local arguments must bind before an external boundary is reached. -/
 def Ready (s : State) (i : ℕ) (step : Step) : Prop :=
   enabled s i step.when? = true ∧ (body z0 s.data i s.ran step.vals).isSome = true
 
+/-- A blocked line makes no prediction about the run's decision or subsequent steps.
+Agreement alone gives no guarantee of how far a trial proceeds. -/
 def Predicts (s : State) (i : ℕ) (x : Instruction) (row : Row) : Status → Prop
   | .decided d r => row.decision = d ∧ row.cells = r ∧ row.sent = false
   | .wouldCall op qs => x.target = .call op ∧ row.sent = true ∧
@@ -314,16 +331,17 @@ private theorem walk_store (db db' : Store) (a : Scope) (s : State) (i : ℕ)
       · exact ⟨congrArg (List.cons _) (ih _ _ _).1, (ih _ _ _).2⟩
     · exact ⟨rfl, rfl⟩
 
-private structure Agree (fields : Input) (s t : State) : Prop where
-  inputs : ∀ f, (fields f).isNone = false → s.data.inp f = t.data.inp f
+-- P records the references at each original step index as the walk consumes the list.
+private structure Agree (P : ℕ → Ref → Prop) (fields : Input) (s t : State) : Prop where
+  inputs : ∀ f, (∃ i, P i (.input f)) → (fields f).isNone = false → s.data.inp f = t.data.inp f
   ran : s.ran = t.ran
-  clock : s.data.inst = t.data.inst
+  clock : ∀ i, P i .now → s.data.inst i = t.data.inst i
   outputs : ∀ j, s.ran j = true → s.data.out j = t.data.out j ∧ s.data.wo j = t.data.wo j
 
-variable {a : Scope} {s t : State} {i : ℕ}
+variable {a : Scope} {s t : State} {i : ℕ} {P : ℕ → Ref → Prop}
 
-private theorem bindings (h : Agree a.fields s t) (i : ℕ) {p : Place} {rs : List Ref}
-    (hc : checkRefs a p rs = none) :
+private theorem bindings (h : Agree P a.fields s t) (i : ℕ) {p : Place} {rs : List Ref}
+    (hP : ∀ r ∈ rs, P i r) (hc : checkRefs a p rs = none) :
     rs.map (bindR s.data i s.ran) = rs.map (bindR t.data i t.ran) := by
   rw [checkRefs, Option.map_eq_none_iff] at hc
   apply List.map_congr_left
@@ -331,26 +349,26 @@ private theorem bindings (h : Agree a.fields s t) (i : ℕ) {p : Place} {rs : Li
   have ok := List.find?_eq_none.mp hc r hr
   rw [← h.ran]
   cases r with
-  | input f => simp only [bindR, bindT, h.inputs f (Bool.eq_false_iff.mpr ok)]
-  | now => simp only [bindR, bindT, h.clock]
+  | input f => simp only [bindR, bindT, h.inputs f ⟨i, hP _ hr⟩ (Bool.eq_false_iff.mpr ok)]
+  | now => simp only [bindR, bindT, h.clock i (hP _ hr)]
   | out j o =>
     by_cases hj : s.ran j = true
     · simp [bindR, bindT, hj, (h.outputs j hj).1, (h.outputs j hj).2]
     · simp [bindR, bindT, hj]
 
-private theorem conditions (h : Agree a.fields s t) (i : ℕ) {p : Place} {w : Option Cnd}
-    (hc : checkCond a p w = none) :
+private theorem conditions (h : Agree P a.fields s t) (i : ℕ) {p : Place} {w : Option Cnd}
+    (hP : ∀ k ∈ w, ∀ r ∈ k.refs, P i r) (hc : checkCond a p w = none) :
     w.map (judgeM z0 s.data i s.ran) = w.map (judgeM z0 t.data i t.ran) := by
   cases w with
   | none => rfl
   | some k =>
     simp only [checkCond] at hc
     split at hc
-    · simp only [Option.map_some, judgeM_z0, holds3, bindings h i hc]
+    · simp only [Option.map_some, judgeM_z0, holds3, bindings h i (hP k rfl) hc]
     · contradiction
 
-private theorem values (h : Agree a.fields s t) (i : ℕ) {vs : List (Place × Val)}
-    (hc : checkValues a vs = none) :
+private theorem values (h : Agree P a.fields s t) (i : ℕ) {vs : List (Place × Val)}
+    (hP : ∀ c ∈ vs, ∀ r ∈ c.2.refs, P i r) (hc : checkValues a vs = none) :
     ∀ v ∈ vs.map Prod.snd, evV s.data i s.ran v = evV t.data i t.ran v := by
   induction vs with
   | nil => simp
@@ -366,8 +384,9 @@ private theorem values (h : Agree a.fields s t) (i : ℕ) {vs : List (Place × V
         · subst y
           unfold evV evAt
           rw [show v.refs.map (bindT s.data (s.data.inst i) s.ran) =
-              v.refs.map (bindT t.data (t.data.inst i) t.ran) from bindings h i ok]
-        · exact ih hc y hy
+              v.refs.map (bindT t.data (t.data.inst i) t.ran) from
+                bindings h i (hP _ List.mem_cons_self) ok]
+        · exact ih (fun c hc => hP c (List.mem_cons_of_mem _ hc)) hc y hy
     · contradiction
 
 private theorem bodies {vs : List Val}
@@ -379,9 +398,9 @@ private theorem bodies {vs : List Val}
   | cons v vs ih =>
     rw [mapO, mapO, hv v (by simp), ih (fun x hx => hv x (List.mem_cons_of_mem _ hx))]
 
-private theorem installed {fields : Input} (h : Agree fields s t) (i : ℕ) (r : Result)
+private theorem installed {fields : Input} (h : Agree P fields s t) (i : ℕ) (r : Result)
     (done : Bool) :
-    Agree fields ⟨install s.data i r, if done then upd s.ran i else s.ran⟩
+    Agree P fields ⟨install s.data i r, if done then upd s.ran i else s.ran⟩
       ⟨install t.data i r, if done then upd t.ran i else t.ran⟩ := by
   refine ⟨h.inputs, by rw [h.ran], h.clock, ?_⟩
   intro j hj
@@ -390,11 +409,11 @@ private theorem installed {fields : Input} (h : Agree fields s t) (i : ℕ) (r :
   · have hj' : s.ran j = true := by cases done <;> simpa [upd, he] using hj
     simp [install, he, (h.outputs j hj').1, (h.outputs j hj').2]
 
-private theorem same_cells (h : Agree a.fields s t) (i : ℕ) {w : Option Cnd} {cs : Cells}
+private theorem same_cells (h : Agree P a.fields s t) (i : ℕ) {w : Option Cnd} {cs : Cells}
     (hs : enabled s i w = true) (ht : enabled t i w = true)
-    (hc : checkValues a (members cs) = none) :
+    (hP : ∀ c ∈ members cs, ∀ r ∈ c.2.refs, P i r) (hc : checkValues a (members cs) = none) :
     evaluate s i w cs = evaluate t i w cs := by
-  have hv := values h i hc
+  have hv := values h i hP hc
   have eq : (ordered cs).map (fun c => (c.1, evV s.data i s.ran c.2)) =
       (ordered cs).map (fun c => (c.1, evV t.data i t.ran c.2)) := by
     apply List.map_congr_left
@@ -402,36 +421,49 @@ private theorem same_cells (h : Agree a.fields s t) (i : ℕ) {w : Option Cnd} {
     rw [hv c.2 (List.mem_map_of_mem (List.mem_map_of_mem hm))]
   simp only [evaluate, hs, ht, ite_true, eq]
 
-private theorem same_compute (h : Agree a.fields s t) {w e : Option Cnd} {cs : Cells}
-    {vs : Values} (hw : checkCond a .guard w = none)
+private theorem split_refs {w e : Option Cnd} {cs : Cells}
+    (hP : ∀ r ∈ refsOf (.compute w cs e), P i r) :
+    (∀ k ∈ w, ∀ r ∈ k.refs, P i r) ∧ (∀ c ∈ members cs, ∀ r ∈ c.2.refs, P i r) ∧
+      (∀ k ∈ e, ∀ r ∈ k.refs, P i r) := by
+  simp only [refsOf, lower, List.mem_append, List.mem_flatMap, Option.mem_toList] at hP
+  refine ⟨fun k hk r hr => hP r (.inl (.inl ⟨k, hk, hr⟩)), ?_,
+    fun k hk r hr => hP r (.inr ⟨k, hk, hr⟩)⟩
+  intro c hc r hr
+  obtain ⟨d, hd, rfl⟩ := List.mem_map.mp hc
+  exact hP r (.inl (.inr ⟨d.2, List.mem_map_of_mem hd, hr⟩))
+
+private theorem same_compute (h : Agree P a.fields s t) {w e : Option Cnd} {cs : Cells}
+    {vs : Values} (hP : ∀ r ∈ refsOf (.compute w cs e), P i r) (hw : checkCond a .guard w = none)
     (hc : checkValues a (members cs) = none) (he : checkCond (publish a i vs) .finish e = none)
     (hs : evaluate s i w cs = .kept vs) (ht : evaluate t i w cs = .kept vs) :
     (record s i (.compute w cs e)).decision = (record t i (.compute w cs e)).decision := by
-  have pre : Agree a.fields ⟨install s.data i (.kept vs), s.ran⟩
+  have pre : Agree P a.fields ⟨install s.data i (.kept vs), s.ran⟩
       ⟨install t.data i (.kept vs), t.ran⟩ := installed h i (.kept vs) false
-  have post : Agree (publish a i vs).fields
+  have post : Agree P (publish a i vs).fields
       ⟨install s.data i (.kept vs), upd s.ran i⟩ ⟨install t.data i (.kept vs), upd t.ran i⟩ :=
     installed h i (.kept vs) true
-  have hv := values pre i hc
+  obtain ⟨pw, pc, pe⟩ := split_refs hP
+  have hv := values pre i pc hc
   have hb := bodies (vs := (ordered cs).map Prod.snd) (s := ⟨install s.data i (.kept vs), s.ran⟩)
       (t := ⟨install t.data i (.kept vs), t.ran⟩) (i := i) (by
         simpa only [members, List.map_map, Function.comp_def] using hv)
-  have guard := conditions pre i hw
-  have finish := conditions post i he
+  have guard := conditions pre i pw hw
+  have finish := conditions post i pe he
   dsimp only at guard finish hb
   simp only [record, hs, ht, dec1, lower, guard, tail1, hb, finish]
   simp only [answered,
     Bool.false_eq_true, ite_false, install, Function.update_self, ite_true]
 
-private theorem compute_predicts (h : Agree a.fields s t) (hi : t.ran i = false)
+private theorem compute_predicts (h : Agree P a.fields s t) (hi : t.ran i = false)
     (w : Option Cnd) (cs : Cells) (e : Option Cnd) (k : Target)
+    (hP : ∀ r ∈ refsOf (.compute w cs e), P i r)
     (hw : checkCond a .guard w = none) (hs : enabled s i w = true) (ht : enabled t i w = true) :
     Predicts t i ⟨.compute w cs e, k⟩ (record t i (.compute w cs e)) (compute a s i w cs e) := by
   unfold compute
   cases hc : checkValues a (members cs) with
   | some f => trivial
   | none =>
-    have eq := same_cells h i hs ht hc
+    have eq := same_cells h i hs ht (split_refs hP).2.1 hc
     have law := all_or_nothing t i w cs e hi ht
     change (∃ name v, _ ∧ _ ∧ _ ∧ evaluate t i w cs = .failed name) ∨
       (∃ vs, evaluate t i w cs = .kept vs ∧ _ ∧ _) at law
@@ -450,7 +482,7 @@ private theorem compute_predicts (h : Agree a.fields s t) (hi : t.ran i = false)
       | some f => trivial
       | none =>
         have ht' := eq.symm.trans hr
-        exact ⟨(same_compute h hw hc he hr ht').symm, ht', rfl⟩
+        exact ⟨(same_compute h hP hw hc he hr ht').symm, ht', rfl⟩
 
 private theorem decide_guard (s : State) (i : ℕ) (step : Step) :
     dec1 z0 s.data i step s.ran =
@@ -464,8 +496,8 @@ private theorem decide_guard (s : State) (i : ℕ) (step : Step) :
   rw [eq]
   rcases step.when?.map (holds3 s.data i s.ran) with _ | (_ | (_ | _)) <;> rfl
 
-private theorem external_predicts (h : Agree a.fields s t) (step : Step) (k : Target)
-    (ht : verdict t i step.when? = some true) :
+private theorem external_predicts (h : Agree P a.fields s t) (step : Step) (k : Target)
+    (hP : ∀ r ∈ refsOf (.ordinary step), P i r) (ht : verdict t i step.when? = some true) :
     Predicts t i ⟨.ordinary step, k⟩ (record t i (.ordinary step)) (external a s i step k) := by
   have on' : enabled t i step.when? = true := by
     change (verdict t i step.when? == some true) = true
@@ -478,7 +510,13 @@ private theorem external_predicts (h : Agree a.fields s t) (step : Step) (k : Ta
     have ha : (arguments step.vals).map Prod.snd = step.vals := by
       rw [arguments, List.map_map]
       exact List.zipIdx_map_fst _ _
-    have hv := values h i hc
+    have hP' : ∀ c ∈ arguments step.vals, ∀ r ∈ c.2.refs, P i r := by
+      intro c hc r hr
+      have hm : c.2 ∈ step.vals := ha ▸ List.mem_map_of_mem hc
+      apply hP
+      simp only [refsOf, lower, List.mem_append, List.mem_flatMap]
+      exact .inl (.inr ⟨c.2, hm, hr⟩)
+    have hv := values h i hP' hc
     rw [ha] at hv
     have hb := bodies (s := s) (t := t) (i := i) hv
     cases hq : body z0 s.data i s.ran step.vals with
@@ -530,13 +568,16 @@ private theorem inactive (t : State) (i : ℕ) (hi : t.ran i = false) (n : Node)
     rw [hv]
     rcases h : verdict t i step.when? with _ | (_ | _) <;> simp_all only [ne_eq, not_true_eq_false]
 
-private theorem predicts (h : Agree a.fields s t) (hi : t.ran i = false) (x : Instruction) :
+private theorem predicts (h : Agree P a.fields s t) (hi : t.ran i = false) (x : Instruction)
+    (hP : ∀ r ∈ refsOf x.node, P i r) :
     Predicts t i x (record t i x.node) (inspectStep a s i x) := by
   simp only [inspectStep]
   cases hw : checkCond a .guard (lower x.node).when? with
   | some f => trivial
   | none =>
-    have hm := conditions h i hw
+    have hm := conditions h i (fun k hk r hr => hP r (by
+      simp only [refsOf, List.mem_append, List.mem_flatMap, Option.mem_toList]
+      exact .inl (.inl ⟨k, hk, hr⟩))) hw
     have eq : verdict s i (lower x.node).when? = verdict t i (lower x.node).when? := by
       have hj (u : State) : judgeM z0 u.data i u.ran = holds3 u.data i u.ran :=
         funext (judgeM_z0 _ _ _)
@@ -558,8 +599,8 @@ private theorem predicts (h : Agree a.fields s t) (hi : t.ran i = false) (x : In
         rw [eq, ht]
         rfl
       rcases x with ⟨step | ⟨w, cs, e⟩, k⟩
-      · exact external_predicts h step k ht
-      · exact compute_predicts h hi w cs e k hw onS on'
+      · exact external_predicts h step k hP ht
+      · exact compute_predicts h hi w cs e k hP hw onS on'
 
 private theorem ordinary_not_done (a : Scope) (s : State) (i : ℕ) (step : Step)
     (k : Target) (r : Result) :
@@ -567,12 +608,12 @@ private theorem ordinary_not_done (a : Scope) (s : State) (i : ℕ) (step : Step
   simp only [inspectStep, lower, external]
   split <;> repeat' first | split | exact nofun
 
-private theorem next_agree {u : Session} (h : Agree u.scope.fields u.scratch t)
+private theorem next_agree {u : Session} (h : Agree P u.scope.fields u.scratch t)
     (x : Instruction) (d : Dec) (r : Result)
     (hp : inspectStep u.scope u.scratch i x = .decided d r)
     (hd : (record t i x.node).decision = d) (hr : (record t i x.node).cells = r) :
     let next := advance u i x.node d r
-    Agree next.scope.fields next.scratch (restore t x.node (record t i x.node)) := by
+    Agree P next.scope.fields next.scratch (restore t x.node (record t i x.node)) := by
   have hi : (record t i x.node).index = i := by cases x.node <;> rfl
   have ht : (record t i x.node).instant = t.data.inst i := by cases x.node <;> rfl
   have scope : (advance u i x.node d r).scope.fields = u.scope.fields := by cases r <;> rfl
@@ -592,12 +633,14 @@ private theorem next_agree {u : Session} (h : Agree u.scope.fields u.scratch t)
     exact hh
 
 private theorem walk_follows (u : Session) (t : State) (i : ℕ) (xs : List Instruction)
-    (h : Agree u.scope.fields u.scratch t) (fresh : ∀ j, i ≤ j → t.ran j = false) :
+    (h : Agree P u.scope.fields u.scratch t)
+    (hP : ∀ j x, xs[j]? = some x → ∀ r ∈ refsOf x.node, P (i + j) r)
+    (fresh : ∀ j, i ≤ j → t.ran j = false) :
     Follows t i xs (walk u i xs).1 (drive t i (xs.map Instruction.node)).rows := by
   induction xs generalizing u t i with
   | nil => trivial
   | cons x xs ih =>
-    have hp := predicts h (fresh i le_rfl) x
+    have hp := predicts h (fresh i le_rfl) x (hP 0 x rfl)
     have hi : (record t i x.node).index = i := by cases x.node <;> rfl
     simp only [walk, List.map_cons, drive]
     cases he : inspectStep u.scope u.scratch i x with
@@ -615,7 +658,10 @@ private theorem walk_follows (u : Session) (t : State) (i : ℕ) (xs : List Inst
           simp only [restore, hi]
           split <;> simp [upd, show j ≠ i by omega, fresh j (by omega)]
         simp only [Bool.false_eq_true, ite_false, Follows, hs]
-        exact ⟨trivial, hi, ⟨hd, hr, sent⟩, ih _ _ _ (next_agree h x d r he hd hr) hf⟩
+        refine ⟨trivial, hi, ⟨hd, hr, sent⟩, ih _ _ _ (next_agree h x d r he hd hr) ?_ hf⟩
+        intro j y hy
+        rw [show i + 1 + j = i + (j + 1) by omega]
+        exact hP (j + 1) y hy
     | _ =>
       all_goals
         rw [he] at hp
@@ -679,11 +725,10 @@ theorem unseen_end {k : Cnd} {cs : Cells} {w : Option Cnd} {vs : Values}
   | some g => exact ⟨g, by simp [compute, hv]⟩
   | none => cases hs : scalar k.c <;> simp [compute, hv, kept, checkCond, hs, hf]
 
-/-- "two worlds (records, rights, what is hidden) in which the caller sees the same give the
-same whole answer: the way, the status of each step, each value and where it is from,
-the code and the place where it stops. A hidden field is used nowhere, not under `eq null`,
-`not`, `end`, nor in which of several faults is named first. What is not there and what is
-hidden answer the same." -/
+/-- Equal caller views give equal whole answers, including values, sources and the
+first fault and its location. A missing field and a hidden field both project to `none`.
+The separate laws `unseen_guard`, `unseen_cell`, `unseen_argument` and `unseen_end`
+require a stop at an unavailable reference, even inside a NULL test. -/
 theorem preview_tells_only_seen (v : Version) (src : Source) (who : ℕ) (time : ℚ)
     (db db' : Store) (h : visible db who = visible db' who) :
     (preview v src who time db).1 = (preview v src who time db').1 := by
@@ -696,7 +741,15 @@ theorem preview_tells_only_seen (v : Version) (src : Source) (who : ℕ) (time :
   · exact congrArg (fun path => Answer.told (report v src time path))
       (walk_store _ _ _ _ _ _).1
 
-/-- "the trial is a function of a state and gives no other." -/
+/-- A sample gives the same answer for every caller and store. An implementation
+must never look up the sample's id. -/
+theorem sample_reads_nothing (v : Version) (f : Input) (who who' : ℕ) (time : ℚ) (db db' : Store) :
+    (preview v (.sample f) who time db).1 = (preview v (.sample f) who' time db').1 :=
+  congrArg (fun path => Answer.told (report v (.sample f) time path)) (walk_store _ _ _ _ _ _).1
+
+/-- Structurally, `walk` returns its store unchanged. It has no operation for hooks,
+effectful reads or queueing. `PreviewNoEffects` must count effects independently
+in the implementation. -/
 theorem preview_writes_nothing (v : Version) (src : Source) (who : ℕ) (time : ℚ) (db : Store) :
     (preview v src who time db).2 = db := by
   unfold preview
@@ -704,35 +757,45 @@ theorem preview_writes_nothing (v : Version) (src : Source) (who : ℕ) (time : 
   · rfl
   · exact (walk_store _ db _ _ _ _).2
 
-/-- "as far as the trial goes with no step unknown, a run that starts from the same input,
-whose account may read what the caller may, decides the same steps in the same way and
-sends the same body." The run may have more fields and arbitrary external answers.
-The comparison fixes the instants used for now. -/
+/-- The run agrees with the predicted decisions, computed cells and call body.
+The account must see the same values for caller-visible inputs referenced by the
+version. Only steps referencing `now` must use the trial instant. The operation
+may still fail after the send. -/
 theorem preview_is_the_run (v : Version) (src : Source) (who account : ℕ) (time : ℚ)
+    (db : Store) (r t : Input) (D : Data)
+    (caller : readInput db who src = some r) (_reader : readInput db account src = some t)
+    (access : ∀ x ∈ v.steps, ∀ f, .input f ∈ refsOf x.node → ∀ q, r f = some q → t f = some q)
+    (input : D.inp = fun f => (t f).join)
+    (clock : ∀ j x, v.steps[j]? = some x → .now ∈ refsOf x.node → D.inst j = time) :
+    ∃ p, (preview v src who time db).1 = .told p ∧
+      Follows (initial D) 0 v.steps p.path
+        (drive (initial D) 0 (v.steps.map Instruction.node)).rows := by
+  let P : ℕ → Ref → Prop := fun j ref => ∃ x, v.steps[j]? = some x ∧ ref ∈ refsOf x.node
+  have agree : Agree P (start db r time).scope.fields (start db r time).scratch (initial D) := by
+    refine ⟨?_, rfl, ?_, fun j hj => by contradiction⟩
+    · rintro f ⟨j, x, hx, hf⟩ hv
+      change (r f).join = D.inp f
+      change (r f).isNone = false at hv
+      rw [input]
+      cases he : r f with
+      | none => simp [he] at hv
+      | some q => exact congrArg Option.join (access x (List.mem_of_getElem? hx) f hf q he).symm
+    · rintro j ⟨x, hx, hn⟩
+      exact (clock j x hx hn).symm
+  simp only [preview, caller]
+  exact ⟨_, rfl, walk_follows _ _ _ _ agree
+    (fun j x hx ref hr => ⟨x, by simpa using hx, hr⟩) (fun _ _ => rfl)⟩
+
+/-- Full coverage and a constant clock suffice for every version. -/
+theorem preview_is_the_run_of_covers (v : Version) (src : Source) (who account : ℕ) (time : ℚ)
     (db : Store) (r t : Input) (D : Data)
     (caller : readInput db who src = some r) (reader : readInput db account src = some t)
     (access : Covers r t) (input : D.inp = fun f => (t f).join) (clock : D.inst = fun _ => time) :
     ∃ p, (preview v src who time db).1 = .told p ∧
       Follows (initial D) 0 v.steps p.path
-        (drive (initial D) 0 (v.steps.map Instruction.node)).rows := by
-  have reads : ∀ f q, r f = some q → (readInput db account src).bind (· f) = some q := by
-    intro f q hf
-    rw [reader]
-    exact access f q hf
-  have agree : Agree (start db r time).scope.fields (start db r time).scratch (initial D) := by
-    refine ⟨?_, rfl, clock.symm, fun j hj => by contradiction⟩
-    intro f hf
-    change (r f).join = D.inp f
-    rw [input]
-    change (r f).isNone = false at hf
-    cases he : r f with
-    | none => simp [he] at hf
-    | some q =>
-      have read := reads f q he
-      rw [reader] at read
-      exact congrArg Option.join read.symm
-  simp only [preview, caller]
-  exact ⟨_, rfl, walk_follows _ _ _ _ agree (fun _ _ => rfl)⟩
+        (drive (initial D) 0 (v.steps.map Instruction.node)).rows :=
+  preview_is_the_run v src who account time db r t D caller reader
+    (fun _ _ f _ q h => access f q h) input (fun j _ _ _ => by rw [clock])
 
 /-! ## Witnesses and negative controls -/
 
@@ -782,8 +845,8 @@ private def statuses : Answer → List Status
   | .notFound => []
   | .told p => p.path.map Line.status
 
-/-- "A trial that goes on over a hidden field (reads it as NULL) breaks 1: a counterexample,
-compiled." Equality of the views and of the correct answers, but a send versus a block. -/
+/-- Substituting NULL only for hidden fields distinguishes a masked field from
+a missing one. The same view leads to a call in one case and a block in the other. -/
 theorem hidden_as_null_breaks :
     visible masked 0 = visible missing 0 ∧
     (preview probe .stored 0 0 masked).1 = (preview probe .stored 0 0 missing).1 ∧
@@ -793,6 +856,34 @@ theorem hidden_as_null_breaks :
   have h : visible masked 0 = visible missing 0 := (projected _).trans (by rfl)
   exact ⟨h, preview_tells_only_seen _ _ _ _ _ _ h, by decide +kernel, by decide +kernel,
     by decide +kernel⟩
+
+/-- This trial checks row access and then computes on the unmasked record. -/
+private def rawRead (db : Store) (who : ℕ) (v : Version) : Answer :=
+  match readInput db who .stored, db.records.stored with
+  | some _, some raw => .told (report v .stored 0 (walk (start db raw 0) 0 v.steps).1)
+  | _, _ => .notFound
+
+/-- Changing only the hidden value from 8 to NULL reveals it through the guard. -/
+theorem raw_read_breaks :
+    visible (store (some (some 8)) true) 0 = visible (store (some none) true) 0 ∧
+    statuses (rawRead (store (some (some 8)) true) 0 probe) = [.decided .skipped .absent] ∧
+    statuses (rawRead (store (some none) true) 0 probe) = [.wouldCall 3 [some 5]] :=
+  ⟨(projected _).trans (projected _).symm, by decide +kernel, by decide +kernel⟩
+
+/-- Substitute NULL uniformly for both missing and hidden fields. -/
+private def uniformNull (db : Store) (who : ℕ) (v : Version) : Answer :=
+  match readInput db who .stored with
+  | some r => .told (report v .stored 0 (walk (start db (fun f => some (r f).join) 0) 0 v.steps).1)
+  | none => .notFound
+
+theorem uniform_null_tells_nothing (v : Version) (who : ℕ) (db db' : Store)
+    (h : visible db who = visible db' who) : uniformNull db who v = uniformNull db' who v := by
+  have he : readInput db who .stored = readInput db' who .stored := by simp [readInput, h]
+  unfold uniformNull
+  rw [he]
+  split
+  · exact congrArg (fun path => Answer.told (report v .stored 0 path)) (walk_store _ _ _ _ _ _).1
+  · rfl
 
 -- A hidden row and a missing row have the same reply for every version.
 example (v : Version) :
@@ -836,11 +927,17 @@ private def accountData : Data :=
   ⟨fun f => (fields (some (some 8)) f).join, fun _ _ => some 99, fun _ => false,
     fun _ => none, fun _ => 0⟩
 
+/-- Uniform substitution preserves view equality but predicts a call the run skips. -/
+theorem uniform_null_lies :
+    statuses (uniformNull masked 0 probe) = [.wouldCall 3 [some 5]] ∧
+    (drive (initial accountData) 0 (probe.steps.map Instruction.node)).rows.map Row.decision =
+      [.skipped] := by decide +kernel
+
 -- The account has a strictly larger view and the operation refuses after the send.
 example : ∃ p, (preview mixed .stored 0 0 masked).1 = .told p ∧
     Follows (initial accountData) 0 mixed.steps p.path
       (drive (initial accountData) 0 (mixed.steps.map Instruction.node)).rows := by
-  apply preview_is_the_run mixed .stored 0 1 0 masked (fields none) (fields (some (some 8)))
+  apply preview_is_the_run_of_covers mixed .stored 0 1 0 masked (fields none) (fields (some (some 8)))
   · exact congrArg List.head? (projected _)
   · rfl
   · intro f q h
@@ -859,6 +956,46 @@ example : path mixed.steps = [.decided .skipped .absent, .decided .done (.kept [
 
 private def request (k : Target) (vs : List Val) : Instruction :=
   ⟨.ordinary ⟨none, vs, none, false, false⟩, k⟩
+
+-- The account lacks field 1 and runs at time 0. The trial at time 1 reads only field 0.
+private def inputOnly : Version := ⟨5, [request (.call 3) [rv (.input 0)]]⟩
+
+example :
+    let D := { accountData with inp := fun f => (fields none f).join }
+    ¬ Covers (fields (some (some 8))) (fields none) ∧ D.inst 0 ≠ 1 ∧
+    ∃ p, (preview inputOnly .stored 1 1 masked).1 = .told p ∧
+      Follows (initial D) 0 inputOnly.steps p.path
+        (drive (initial D) 0 (inputOnly.steps.map Instruction.node)).rows := by
+  refine ⟨?_, by decide +kernel, ?_⟩
+  · intro h
+    exact absurd (h 1 (some 8) rfl) (by decide +kernel)
+  apply preview_is_the_run inputOnly .stored 1 0 1 masked (fields (some (some 8))) (fields none)
+  · rfl
+  · exact congrArg List.head? (projected _)
+  · intro x hx f hf q h
+    simp only [inputOnly, List.mem_singleton] at hx
+    subst x
+    have hf0 : f = 0 := by simpa [refsOf, request, lower, rv] using hf
+    subst f
+    exact h
+  · rfl
+  · intro j x hx hn
+    have hm := List.mem_of_getElem? hx
+    simp only [inputOnly, List.mem_singleton] at hm
+    subst x
+    simp [refsOf, request, lower, rv] at hn
+
+-- A false conjunct lets the run skip a guard that reads a skipped step's output.
+private def skipThen : Version := ⟨6, [
+  ⟨.ordinary ⟨some (amtGt 10), [], none, false, false⟩, .call 1⟩,
+  ⟨.ordinary ⟨some ⟨[.out 0 0], .all [.any [], .isNull (.inp 0)]⟩, [], none, false, false⟩, .call 2⟩,
+  ⟨.ordinary ⟨none, [rv (.input 0)], none, false, false⟩, .call 3⟩]⟩
+
+example : path skipThen.steps =
+      [.decided .skipped .absent, .blocked ⟨.guard, .missingOutput (.out 0 0)⟩] ∧
+    (drive (initial { accountData with ok := fun _ => true }) 0
+      (skipThen.steps.map Instruction.node)).rows.map Row.decision =
+      [.skipped, .skipped, .done] := by decide +kernel
 
 example : path [request .list [], waiting] = [.listing] ∧
     path [request .table [], waiting] = [.table] ∧
