@@ -17,7 +17,7 @@ the table does not name.
 | Protected writes and database roles | `Duties` |
 | Exact numeric answers, bounds and table signatures | `Expression` |
 | Identity and OAuth | `Tokens`, `RefreshLimits`, `Otp`, `Throttle`, `SigningKeys`, `Mfa`, `ResetFactors`, `StepUp`, `Session`, `SessionRecord`, `SessionAsk`, `IdentityPredicates`, `IdentityWrites`, `Offboard`, `Invite`, `Accounts`, `CredTx`, `Passkey`, `Logout`, `OAuth`, `OAuthSpec`, `OidcScope`, `Chunks` |
-| Outbox, runner and flow | `Outbox`, `OutboxRows`, `Runner`, `Instances`, `Agents`, `Flow`, `FlowAuthority`, `Schedule`, `FlowTry`, `FlowSettle`, `FlowMoves`, `FlowMoves2`, `FlowSteps`, `FlowExpect`, `FlowTrigger`, `FlowWait`, `FlowDecide`, `FlowEach`, `FlowMask`, `FlowAt` |
+| Outbox, runner and flow | `Outbox`, `OutboxRows`, `Runner`, `Instances`, `Agents`, `Flow`, `FlowAuthority`, `Schedule`, `FlowTry`, `FlowSettle`, `FlowMoves`, `FlowMoves2`, `FlowSteps`, `FlowExpect`, `FlowTrigger`, `FlowWait`, `FlowDecide`, `FlowEach`, `FlowCompute`, `FlowDelivery`, `FlowMask`, `FlowAt` |
 | Settings | `Settings`, `SettingsApproval`, `Narrowing` |
 | Files and JSON | `Files`, `Json` |
 | Business arithmetic | `Ledger`, `LedgerPeriods`, `Rounding`, `Sequence`, `Closure` |

@@ -61,6 +61,8 @@ import Z0laws.FlowTrigger
 import Z0laws.FlowWait
 import Z0laws.FlowDecide
 import Z0laws.FlowEach
+import Z0laws.FlowCompute
+import Z0laws.FlowDelivery
 import Z0laws.FlowMask
 import Z0laws.Path
 import Z0laws.Cond3
