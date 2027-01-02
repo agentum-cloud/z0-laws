@@ -8,10 +8,14 @@ import Mathlib.Tactic.SplitIfs
 
 A key is the event id and the version tagged at the write (the tags of FlowTrigger).
 The event fixes the record and the version fixes the flow. Admission is upstream.
-Each delivery supplies the flow's permission to read that record at that instant.
-For a fresh pair, denial records `unread` before any live check. A later grant
-cannot change that outcome. A run is named here by its creating pair. The list
-counts creations, so a second creation under the same key would be observable.
+For a fresh pair, first ask whether the flow may read the record, then whether
+the record matches, then whether a run is live if the limit applies.
+Denial records `unread`. If the flow may read the record but the criteria are
+false when a date is due, the delivery records `notMatched`. Neither a later
+grant nor an edit reopens the pair.
+
+A run is named here by its creating pair. The list counts creations, so a
+second creation under the same key would be observable.
 Phase changes abstract the run machine. Other starts can be present in the initial
 live set. This model concerns a fixed limit during a race.
 
@@ -21,14 +25,15 @@ requirements. No theorem assumes either index or proves concurrent isolation.
 
 PostgreSQL and Go conformance tests
 * Use one durable UNIQUE (event_id, flow_version_id) with both columns non-null
-  across all three outcomes. Look it up before reconsidering the input or the limit.
+  across all four outcomes. Look it up before reconsidering the input or the limit.
   Keep the run trigger key unique too. Keep a minimal outcome after detail purge
   until even an expired lease holder or manual retry of a dead message cannot
   deliver again. Without a bound keep it indefinitely.
 * In one SERIALIZABLE transaction look up the pair. For a fresh pair check
-  whether the tagged version's flow may read the record. If allowed, check
-  the limit and live predicate across versions. Atomically insert the outcome
-  and, only for a start, its run with the copied limit. Include all
+  whether the tagged version's flow may read the record. If allowed, test
+  the criteria. Only on a match check the limit and live predicate across
+  versions. Atomically insert the outcome and, only for a start, its run
+  with the copied limit. Include all
   competing writers in the serial order. Keep the partial unique index on
   (flow_id, record_id) for undeleted limited runs in the four live phases.
   Race duplicate deliveries, distinct events and a concurrent end in both orders.
@@ -54,10 +59,11 @@ def scope (p : Policy) (k : Key) := (p.flow k.2, p.record k.1)
 inductive Phase | running | paused | incident | compensating | ended
   deriving DecidableEq
 
-inductive Access | allowed | denied
+/-- `allowed` means readable and matching. Only a readable record can yield `noMatch`. -/
+inductive Access | allowed | denied | noMatch
   deriving DecidableEq
 
-inductive Outcome | started | skippedLive | unread
+inductive Outcome | started | skippedLive | unread | notMatched
   deriving DecidableEq
 
 structure DB where
@@ -77,7 +83,7 @@ structure Receipt where
   made : Bool
 
 /-- A successful transaction at its place in the serial order. The old handler
-acknowledges a live conflict with no durable skip (`remember = false`). -/
+leaves no outcome for a mismatch or live conflict (`remember = false`). -/
 def deliver (p : Policy) (s : DB) (k : Key) (t : Nat) (access : Access)
     (remember := true) : Receipt :=
   match s.result k with
@@ -87,6 +93,8 @@ def deliver (p : Policy) (s : DB) (k : Key) (t : Nat) (access : Access)
                                    detail := Function.update s.detail k (some t) }
     if access = .denied then
       ⟨save .unread, .unread, false⟩
+    else if access = .noMatch then
+      ⟨if remember then save .notMatched else s, .notMatched, false⟩
     else if p.limited (p.flow k.2) && busy p s k then
       ⟨if remember then save .skippedLive else s, .skippedLive, false⟩
     else
@@ -159,20 +167,26 @@ theorem unread_iff_denied (h : s.result k = none) :
   simp only [deliver, h]
   split_ifs <;> simp_all
 
-/-- A fresh pair is skipped exactly when the flow can read the record and
-the limit blocks a start in this transaction. -/
+/-- A fresh mismatch is final even when the record is busy. -/
+theorem notMatched_iff_noMatch (h : s.result k = none) :
+    (deliver p s k t access).db.result k = some .notMatched ↔ access = .noMatch := by
+  simp only [deliver, h]
+  split_ifs <;> simp_all
+
+/-- A fresh pair is skipped exactly when the record is readable, matches
+and the limit blocks a start in this transaction. -/
 theorem skip_iff_live (h : s.result k = none) :
     (deliver p s k t access).db.result k = some .skippedLive ↔
       access = .allowed ∧ p.limited (p.flow k.2) = true ∧
         ∃ j ∈ s.runs, scope p j = scope p k ∧ s.phase j ≠ .ended := by
   cases access with
-  | denied => simp [deliver, h]
+  | denied | noMatch => simp [deliver, h]
   | allowed =>
     simp only [deliver, h, reduceCtorEq, ite_false]
     split <;> simp_all [busy]
 
 /-- In any history from empty, each pair creates at most one run. Only
-`started` has a run, so neither `skippedLive` nor `unread` can have one. -/
+`started` has a run. -/
 theorem history (xs : List Action) :
     let d := xs.foldl (step p) empty
     d.runs.Nodup ∧ ∀ k, k ∈ d.runs ↔ d.result k = some .started := by
@@ -204,7 +218,7 @@ theorem history (xs : List Action) :
           · simp [e, h.2 j]
 
 /-- "Each pair has at most one final outcome ... and it never changes."
-Includes changes of access, phase changes, detail removal and retries of any keys. -/
+Includes edits, permission changes, phase changes, detail removal and retries of any keys. -/
 theorem replay (a : Outcome) (h : s.result k = some a) (xs : List Action) :
     let later := xs.foldl (step p) s
     later.result k = some a ∧ deliver p later k t access = ⟨later, a, false⟩ := by
@@ -229,29 +243,43 @@ theorem replay (a : Outcome) (h : s.result k = some a) (xs : List Action) :
           · exact h
           · split_ifs <;> simp [he, h]
 
-/-- The first commit fixes the reply, including `unread`, even if the reply
-was lost and the next worker sees different read permission. -/
+/-- The first commit fixes the reply even if it was lost and the next worker
+sees different read permission or different criteria results. -/
 theorem same_pair (u : Nat) (next : Access) (xs : List Action) :
     let first := deliver p s k t access
     let later := xs.foldl (step p) first.db
     deliver p later k u next = ⟨later, first.answer, false⟩ := by
   exact (replay p _ k u next _ (recorded p s k t access).1 xs).2
 
+private theorem no_run (before after : List Action) (a : Outcome) (ha : a ≠ .started)
+    (h : (deliver p (before.foldl (step p) empty) k t access).db.result k = some a) :
+    let first := deliver p (before.foldl (step p) empty) k t access
+    let later := after.foldl (step p) first.db
+    later.result k = some a ∧ k ∉ later.runs := by
+  intro first later
+  have keep : later.result k = some a := (replay p _ k t .allowed a h after).1
+  have hist := history p (before ++ .post k t access .confirmed :: after)
+  rw [List.foldl_append, List.foldl_cons] at hist
+  have runs : k ∈ later.runs ↔ later.result k = some .started := hist.2 k
+  exact ⟨keep, by simp [runs, keep, ha]⟩
+
 /-- Once a fresh pair commits a denied read, no later grant can give it a run. -/
 theorem unread_no_run (before after : List Action)
     (h : (before.foldl (step p) empty).result k = none) :
     let first := deliver p (before.foldl (step p) empty) k t .denied
     let later := after.foldl (step p) first.db
-    later.result k = some .unread ∧ k ∉ later.runs := by
-  intro first later
-  have denied : first.db.result k = some .unread :=
-    (unread_iff_denied p _ k t .denied h).2 rfl
-  have keep : later.result k = some .unread :=
-    (replay p _ k t .allowed .unread denied after).1
-  have hist := history p (before ++ .post k t .denied .confirmed :: after)
-  rw [List.foldl_append, List.foldl_cons] at hist
-  have runs : k ∈ later.runs ↔ later.result k = some .started := hist.2 k
-  exact ⟨keep, by simp [runs, keep]⟩
+    later.result k = some .unread ∧ k ∉ later.runs :=
+  no_run p k t .denied before after .unread (by decide)
+    ((unread_iff_denied p _ k t .denied h).2 rfl)
+
+/-- Once a fresh pair commits a mismatch, no later edit can give it a run. -/
+theorem notMatched_no_run (before after : List Action)
+    (h : (before.foldl (step p) empty).result k = none) :
+    let first := deliver p (before.foldl (step p) empty) k t .noMatch
+    let later := after.foldl (step p) first.db
+    later.result k = some .notMatched ∧ k ∉ later.runs :=
+  no_run p k t .noMatch before after .notMatched (by decide)
+    ((notMatched_iff_noMatch p _ k t .noMatch h).2 rfl)
 
 private theorem stays_live (xs : List Action) (hx : Action.move k .ended ∉ xs)
     (hr : k ∈ s.runs) (hp : s.phase k ≠ .ended) :
@@ -283,10 +311,8 @@ private theorem stays_live (xs : List Action) (hx : Action.move k .ended ∉ xs)
       split
       · exact ⟨hr, hp⟩
       · simp only
-        split_ifs
-        · exact ⟨hr, hp⟩
-        · exact ⟨hr, hp⟩
-        · by_cases e : k = i <;> simp [e, hr, hp]
+        split_ifs <;> try exact ⟨hr, hp⟩
+        by_cases e : k = i <;> simp [e, hr, hp]
 
 /-- A start blocks any limited delivery in the same scope after arbitrary
 intervening actions, provided the first run has not ended. -/
@@ -308,7 +334,7 @@ theorem one_start (j : Key) (u : Nat) (next : Access) (xs : List Action)
   generalize xs.foldl (step p) (deliver p s k t access).db = d at hb ⊢
   cases next <;> cases hd : d.result j <;> simp [deliver, hd, hl, hb]
 
-/-- "With the limit off, two events give two runs." Both keys are fresh and readable. -/
+/-- "With the limit off, two events give two runs." Both pairs are fresh, readable and matching. -/
 theorem two_starts (j : Key) (u : Nat) (hne : j ≠ k) (hk : s.result k = none)
     (hj : s.result j = none) (hl : p.limited (p.flow k.2) = false) (hs : scope p k = scope p j) :
     (deliver p (deliver p s k t .allowed).db j u .allowed).db.runs = j :: k :: s.runs := by
@@ -359,6 +385,18 @@ theorem late_start :
     trace false false false = (.skippedLive, .started, [b, a]) ∧
     trace true true true = (.skippedLive, .started, [b, a]) ∧
     trace true true false = (.skippedLive, .skippedLive, [a]) := by
+  decide +kernel
+
+/-- The date fails its criteria when due. An edit makes the same pair match on retry. -/
+def dateTrace (remember : Bool) : Option Outcome × Outcome × List Key :=
+  let due := deliver limited empty a 10 .noMatch remember
+  let retry := deliver limited due.db a 11 .allowed remember
+  (due.db.result a, retry.answer, retry.db.runs)
+
+/-- Leaving no outcome starts the run late. Remembering the mismatch prevents it. -/
+theorem late_start_after_edit :
+    dateTrace false = (none, .started, [a]) ∧
+    dateTrace true = (some .notMatched, .notMatched, []) := by
   decide +kernel
 
 example : (deliver limited live b 11 .allowed).db.result b = some .skippedLive :=
